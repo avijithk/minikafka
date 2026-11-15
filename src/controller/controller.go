@@ -249,6 +249,20 @@ func (c *Controller) Heartbeat(req HeartbeatRequest) (HeartbeatResponse, error) 
 	if !ok {
 		return HeartbeatResponse{}, ErrUnknownBroker
 	}
+
+	// A restarted broker first loses its ISR places and leaderships ...
+	if req.Starting {
+		if err := c.commitPartitions(c.brokerGoneLocked(req.BrokerID)); err != nil {
+			return HeartbeatResponse{}, err
+		}
+	}
+	// ... and then, like any broker coming back, takes over partitions
+	// that were waiting for it because it was their last ISR member.
+	if req.Starting || b.fenced {
+		if err := c.commitPartitions(c.brokerBackLocked(req.BrokerID)); err != nil {
+			return HeartbeatResponse{}, err
+		}
+	}
 	b.lastHeartbeat = c.cfg.Now()
 	b.fenced = false
 
@@ -339,9 +353,10 @@ func normalizeISR(isr []BrokerID, cur PartitionState) ([]BrokerID, error) {
 	return out, nil
 }
 
-// CheckSessions fences every broker whose session has expired and returns
-// the newly fenced brokers in ID order. Run calls it periodically; tests
-// call it directly with a fake clock.
+// CheckSessions fences every broker whose session has expired, moves its
+// leaderships to other ISR members, and returns the newly fenced brokers in
+// ID order. Run calls it periodically; tests call it directly with a fake
+// clock.
 func (c *Controller) CheckSessions() []BrokerID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -352,12 +367,87 @@ func (c *Controller) CheckSessions() []BrokerID {
 	var fenced []BrokerID
 	for _, id := range c.sortedBrokerIDsLocked() {
 		b := c.brokers[id]
-		if !b.fenced && now.Sub(b.lastHeartbeat) > c.cfg.SessionTimeout {
-			b.fenced = true
-			fenced = append(fenced, id)
+		if b.fenced || now.Sub(b.lastHeartbeat) <= c.cfg.SessionTimeout {
+			continue
 		}
+		// Mark it fenced first so it can't be picked as a new leader.
+		b.fenced = true
+		if err := c.commitPartitions(c.brokerGoneLocked(id)); err != nil {
+			b.fenced = false // couldn't persist; try again next time
+			continue
+		}
+		fenced = append(fenced, id)
 	}
 	return fenced
+}
+
+// brokerGoneLocked returns the new state of every partition that changes
+// because broker id is gone: it leaves the ISR (unless it is the last
+// member) and, if it was the leader, a new leader is picked from the
+// remaining live ISR members.
+func (c *Controller) brokerGoneLocked(id BrokerID) []PartitionState {
+	var changed []PartitionState
+	for _, name := range c.sortedTopicsLocked() {
+		for _, p := range c.topics[name] {
+			if !contains(p.ISR, id) {
+				continue
+			}
+			next := p.clone()
+			if len(next.ISR) > 1 {
+				next.ISR = without(next.ISR, id)
+			}
+			if next.Leader == id {
+				next.Leader = c.pickLeaderLocked(next.ISR, id)
+				next.LeaderEpoch++
+			}
+			if next.Leader == p.Leader && len(next.ISR) == len(p.ISR) {
+				continue // nothing changed (e.g. leaderless, last ISR member)
+			}
+			next.PartitionEpoch++
+			changed = append(changed, next)
+		}
+	}
+	return changed
+}
+
+// brokerBackLocked returns the new state of every leaderless partition
+// that broker id can now lead, because it is still in the ISR.
+func (c *Controller) brokerBackLocked(id BrokerID) []PartitionState {
+	var changed []PartitionState
+	for _, name := range c.sortedTopicsLocked() {
+		for _, p := range c.topics[name] {
+			if p.Leader != NoLeader || !contains(p.ISR, id) {
+				continue
+			}
+			next := p.clone()
+			next.Leader = id
+			next.LeaderEpoch++
+			next.PartitionEpoch++
+			changed = append(changed, next)
+		}
+	}
+	return changed
+}
+
+// pickLeaderLocked returns the first ISR member (ISRs are kept in replica
+// order, so the preferred replica wins ties) that is live and isn't
+// exclude, or NoLeader if there is none.
+func (c *Controller) pickLeaderLocked(isr []BrokerID, exclude BrokerID) BrokerID {
+	for _, id := range isr {
+		if id != exclude && !c.brokers[id].fenced {
+			return id
+		}
+	}
+	return NoLeader
+}
+
+// commitPartitions durably writes a batch of partition changes as one log
+// entry. An empty batch writes nothing.
+func (c *Controller) commitPartitions(parts []PartitionState) error {
+	if len(parts) == 0 {
+		return nil
+	}
+	return c.commit(change{Partitions: parts})
 }
 
 // Run checks broker sessions every SessionTimeout/4 until ctx is done.
@@ -425,6 +515,17 @@ func contains(ids []BrokerID, id BrokerID) bool {
 		}
 	}
 	return false
+}
+
+// without returns a copy of ids with id removed.
+func without(ids []BrokerID, id BrokerID) []BrokerID {
+	out := make([]BrokerID, 0, len(ids))
+	for _, x := range ids {
+		if x != id {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func sameSet(a, b []BrokerID) bool {

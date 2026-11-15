@@ -9,6 +9,14 @@
 // controller's own log before it is applied or returned, so a controller
 // restart never forgets a decision it already handed out.
 //
+// Leader election: when a broker is fenced (missed heartbeats) or restarts,
+// the controller removes it from every ISR it is in and, for each partition
+// it led, picks the first live ISR member (in replica order) as the new
+// leader and bumps the leader epoch. The last member of an ISR is never
+// removed: if it was the leader the partition is left with NoLeader, and it
+// becomes leader again as soon as that broker comes back. A broker outside
+// the ISR is never elected, because it may be missing committed messages.
+//
 // The request and response types are plain structs so the RPC layer can send
 // them as they are. Errors are ErrCode values, which are plain ints and
 // survive encoding.
@@ -77,8 +85,15 @@ type MetadataResponse struct {
 }
 
 // HeartbeatRequest is sent by every broker every few hundred milliseconds.
+//
+// Starting is true until the broker's first heartbeat after it (re)starts
+// succeeds. A restarted broker has lost its in-memory state (its HW, which
+// followers are caught up, ...), so the controller treats it as if it had
+// died: it is taken out of every ISR and loses every leadership, and then
+// it rejoins like any other recovering broker.
 type HeartbeatRequest struct {
 	BrokerID BrokerID
+	Starting bool
 }
 
 // HeartbeatResponse gives the broker the current state of every partition
