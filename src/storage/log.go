@@ -188,38 +188,6 @@ func (l *Log) LastEpoch() int32 {
 	return -1
 }
 
-// EndOffsetForEpoch is used for epoch-based truncation. It finds the
-// largest leader epoch in the log that is <= epoch and returns it together
-// with the offset just past its last record. If the log has no such epoch
-// it returns (-1, 0).
-func (l *Log) EndOffsetForEpoch(epoch int32) (int32, int64) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	for i := len(l.epochs) - 1; i >= 0; i-- {
-		if l.epochs[i].epoch > epoch {
-			continue
-		}
-		// Epoch i ends where the next epoch starts, or at the log end.
-		end := int64(len(l.positions))
-		if i+1 < len(l.epochs) {
-			end = l.epochs[i+1].offset
-		}
-		return l.epochs[i].epoch, end
-	}
-	return -1, 0
-}
-
-// LastEpochStart returns the first offset of the last epoch in the log, or
-// 0 if the log is empty.
-func (l *Log) LastEpochStart() int64 {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	if len(l.epochs) == 0 {
-		return 0
-	}
-	return l.epochs[len(l.epochs)-1].offset
-}
-
 // AppendAsLeader assigns the next offsets to recs, stamps them with epoch,
 // writes them, and (unless NoSync) fsyncs before returning. It returns the
 // offset of the first record. Key, Value, ProducerID and Sequence are taken

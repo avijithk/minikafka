@@ -20,10 +20,6 @@
 //     using the old ISR until the controller confirms the new one.
 //   - Consumers only ever see records below the HW. Acks=All produce
 //     requests return once the HW passes their records.
-//   - Before a new follower fetches, it cuts its log back to the last
-//     offset where it agrees with the leader, found by comparing leader
-//     epochs (EpochEnd). It never cuts back to its own HW, which can throw
-//     away committed records. See truncateToLeader in broker.go.
 package broker
 
 import (
@@ -106,27 +102,6 @@ type FetchReply struct {
 	LeaderEpoch   int32
 	Leader        controller.BrokerID
 	Err           ErrCode
-}
-
-// EpochEndRequest is how a new follower finds where its log stops
-// agreeing with the leader's (epoch-based truncation, KIP-101/279). It
-// asks: where does Epoch end in your log?
-type EpochEndRequest struct {
-	Topic     string
-	Partition int32
-	ReplicaID controller.BrokerID
-	// LeaderEpoch is the epoch the follower believes the leader is in.
-	LeaderEpoch int32
-	// Epoch is the last leader epoch in the follower's own log.
-	Epoch int32
-}
-
-// EpochEndReply gives the largest epoch in the leader's log that is <= the
-// requested Epoch (-1 if none) and the offset just past its last record.
-type EpochEndReply struct {
-	Epoch     int32
-	EndOffset int64
-	Err       ErrCode
 }
 
 // ErrCode is a broker error. It is a plain int so it survives net/rpc.
