@@ -119,26 +119,16 @@ func (b *Broker) becomeLeaderLocked(r *replica) {
 		b.cfg.ID, r.topic, r.partition, r.state.LeaderEpoch, r.epochStart, r.hw)
 }
 
+// becomeFollowerLocked starts fetching from the new leader. The fetch loop
+// first truncates our log to where it agrees with the leader's (see
+// truncateToLeader), so nothing is cut here.
 func (b *Broker) becomeFollowerLocked(r *replica) {
 	leader, epoch := r.state.Leader, r.state.LeaderEpoch
-	b.reconcileAsFollowerLocked(r)
 	ctx, cancel := context.WithCancel(b.ctx)
 	r.stopFetch = cancel
 	b.spawn(func() { b.fetchLoop(ctx, r, leader, epoch) })
 	b.cfg.Logf("broker %d: follower of %s-%d, leader %d epoch %d",
 		b.cfg.ID, r.topic, r.partition, leader, epoch)
-}
-
-// reconcileAsFollowerLocked removes any records the new leader might not
-// have before this broker starts fetching from it.
-//
-// Pre-KIP-101 behavior: truncate to our own HW. This can throw away
-// committed records (our HW can lag the leader's), which is the data-loss
-// bug the proposal describes. It is replaced by epoch-based truncation.
-func (b *Broker) reconcileAsFollowerLocked(r *replica) {
-	if err := r.log.TruncateTo(r.hw); err != nil {
-		b.cfg.Logf("broker %d: truncate %s-%d to HW %d: %v", b.cfg.ID, r.topic, r.partition, r.hw, err)
-	}
 }
 
 // recomputeHWLocked moves a leader's HW up to the smallest LEO in the

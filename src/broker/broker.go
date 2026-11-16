@@ -287,9 +287,21 @@ func (b *Broker) sendAlterISR(r *replica, req controller.AlterISRRequest) {
 // pulls records from the leader and appends them to the local log.
 func (b *Broker) fetchLoop(ctx context.Context, r *replica, leader controller.BrokerID, epoch int32) {
 	addr := b.cfg.Peers[leader]
+	truncated := false // our log has been cut back to agree with the leader's
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+		if !truncated {
+			if err := b.truncateToLeader(r, leader, epoch); err != nil {
+				select { // leader not ready or unreachable: try again soon
+				case <-ctx.Done():
+					return
+				case <-time.After(b.cfg.FetchBackoff):
+				}
+				continue
+			}
+			truncated = true
 		}
 		r.mu.Lock()
 		if !r.followingLocked(leader, epoch) {
@@ -317,9 +329,9 @@ func (b *Broker) fetchLoop(ctx context.Context, r *replica, leader controller.Br
 			continue
 		}
 		if err == nil && reply.Err == ErrOffsetOutOfRange {
-			r.mu.Lock()
-			b.handleDivergenceLocked(r, leader, epoch, &reply)
-			r.mu.Unlock()
+			// Our log goes past the leader's end. Shouldn't happen after
+			// truncation, but if it does, work out the agreement point again.
+			truncated = false
 		}
 		select {
 		case <-ctx.Done():
@@ -352,26 +364,86 @@ func (b *Broker) appendFetchedLocked(r *replica, leader controller.BrokerID, epo
 	r.signalLocked()
 }
 
-// handleDivergenceLocked runs when the leader says our fetch offset is past
-// its log end: our log has records the leader doesn't.
+// truncateToLeader cuts our log back to the last offset where it agrees
+// with the leader's log, before we start fetching in a new leader epoch.
+// This is epoch-based truncation (Kafka KIP-101/279). Truncating to our
+// own HW instead is unsafe: a follower's HW lags the leader's, so it can
+// throw away committed records, and if this broker then became leader they
+// would be gone for good.
 //
-// Pre-KIP-101 behavior: cut back to our own HW and fetch again. This is
-// the known-unsafe approach the proposal describes; it is replaced by
-// epoch-based truncation.
-func (b *Broker) handleDivergenceLocked(r *replica, leader controller.BrokerID, epoch int32, reply *FetchReply) {
-	if !r.followingLocked(leader, epoch) {
-		return
+// Each round looks at the last leader epoch E in our log and asks the
+// leader where E ends in its log:
+//   - If the leader has E too, the two logs agree up to the end of E in
+//     the shorter one, so we cut there and we're done.
+//   - If the leader has no E, then nothing written in E was committed (a
+//     committed record is on every later leader), so we drop all of E and
+//     ask again about our new last epoch.
+func (b *Broker) truncateToLeader(r *replica, leader controller.BrokerID, epoch int32) error {
+	addr := b.cfg.Peers[leader]
+	for {
+		myLast := r.log.LastEpoch()
+		if myLast < 0 {
+			return nil // empty log: nothing to cut
+		}
+		req := EpochEndRequest{
+			Topic: r.topic, Partition: r.partition, ReplicaID: b.cfg.ID,
+			LeaderEpoch: epoch, Epoch: myLast,
+		}
+		var reply EpochEndReply
+		if err := b.cfg.Caller.Call(addr, ServiceName+".EpochEnd", &req, &reply); err != nil {
+			return err
+		}
+		if reply.Err != OK {
+			return reply.Err
+		}
+
+		r.mu.Lock()
+		if !r.followingLocked(leader, epoch) {
+			r.mu.Unlock()
+			return ErrNotLeader // leadership moved on; this fetch loop is done
+		}
+		cut := r.log.LastEpochStart() // leader never had our last epoch
+		done := reply.Epoch == myLast
+		if done {
+			cut = min(reply.EndOffset, r.log.LogEndOffset())
+		}
+		if cut < r.log.LogEndOffset() {
+			b.cfg.Logf("broker %d: truncating %s-%d from %d to %d (epoch-based)",
+				b.cfg.ID, r.topic, r.partition, r.log.LogEndOffset(), cut)
+		}
+		err := r.log.TruncateTo(cut)
+		if r.hw > cut {
+			r.hw = cut // never needed for a correct HW, but keep hw <= LEO
+		}
+		r.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
 	}
-	cut := r.hw
-	if reply.LogEndOffset < cut {
-		cut = reply.LogEndOffset
+}
+
+// EpochEnd answers a follower's truncation question (see
+// truncateToLeader): where does the given epoch end in our log?
+func (b *Broker) EpochEnd(req EpochEndRequest) EpochEndReply {
+	r := b.replicaFor(req.Topic, req.Partition)
+	if r == nil {
+		return EpochEndReply{Err: ErrUnknownPartition}
 	}
-	if err := r.log.TruncateTo(cut); err != nil {
-		b.cfg.Logf("broker %d: truncate %s-%d: %v", b.cfg.ID, r.topic, r.partition, err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case !r.leadingLocked(b.cfg.ID):
+		return EpochEndReply{Err: ErrNotLeader}
+	case req.LeaderEpoch < r.state.LeaderEpoch:
+		return EpochEndReply{Err: ErrFencedLeaderEpoch}
+	case req.LeaderEpoch > r.state.LeaderEpoch:
+		return EpochEndReply{Err: ErrUnknownLeaderEpoch}
 	}
-	if r.hw > cut {
-		r.hw = cut
-	}
+	e, end := r.log.EndOffsetForEpoch(req.Epoch)
+	return EpochEndReply{Epoch: e, EndOffset: end}
 }
 
 // Produce appends records as the partition leader. For Acks=All it waits

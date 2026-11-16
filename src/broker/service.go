@@ -1,7 +1,8 @@
 package broker
 
-// Service exposes a Broker over transport (net/rpc) as "Broker.Produce"
-// and "Broker.Fetch". Errors travel in the reply's Err field.
+// Service exposes a Broker over transport (net/rpc) as "Broker.Produce",
+// "Broker.Fetch" and "Broker.EpochEnd". Errors travel in the reply's Err
+// field.
 type Service struct {
 	b *Broker
 }
@@ -16,5 +17,10 @@ func (s *Service) Produce(req *ProduceRequest, reply *ProduceReply) error {
 
 func (s *Service) Fetch(req *FetchRequest, reply *FetchReply) error {
 	*reply = s.b.Fetch(*req)
+	return nil
+}
+
+func (s *Service) EpochEnd(req *EpochEndRequest, reply *EpochEndReply) error {
+	*reply = s.b.EpochEnd(*req)
 	return nil
 }
