@@ -212,7 +212,7 @@ func TestAlterISRShrinkAndExpand(t *testing.T) {
 func TestAlterISRRejections(t *testing.T) {
 	c := openTest(t, t.TempDir(), newFakeClock())
 	defer c.Close()
-	mustCreate(t, c, "t", 1, 2)          // replicas {1,2}
+	mustCreate(t, c, "t", 1, 2)         // replicas {1,2}
 	p := mustCreate(t, c, "u", 1, 2)[0] // offset start, still 2 of 3 brokers
 	leader := p.Leader
 	other := p.Replicas[1]
