@@ -1,0 +1,124 @@
+package checker
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"minikafka/broker"
+	"minikafka/client"
+	"minikafka/storage"
+)
+
+// Workload is a set of writers (and optionally live consumers) running
+// against one topic, recording everything into a History.
+//
+// Writer i sends "w<i>-<seq>" with key "w<i>", one message at a time, so
+// all of a writer's messages go to one partition and its order can be
+// checked.
+type Workload struct {
+	Client    *client.Client
+	Topic     string
+	Writers   int
+	Acks      broker.Acks
+	Consumers bool          // also read every partition during the run
+	Pause     time.Duration // wait between one writer's sends (0 = none)
+	Hist      *History
+
+	stop chan struct{}
+	wg   sync.WaitGroup
+}
+
+// Start launches the writers (and consumers) in the background.
+func (w *Workload) Start() error {
+	n, err := w.Client.Partitions(w.Topic)
+	if err != nil {
+		return err
+	}
+	w.stop = make(chan struct{})
+	for i := 0; i < w.Writers; i++ {
+		w.wg.Add(1)
+		go w.writer(i)
+	}
+	if w.Consumers {
+		for p := int32(0); p < n; p++ {
+			w.wg.Add(1)
+			go w.consumer(p)
+		}
+	}
+	return nil
+}
+
+// Stop tells everyone to finish and waits for them. A send in progress is
+// allowed to finish (or give up) and is recorded.
+func (w *Workload) Stop() {
+	close(w.stop)
+	w.wg.Wait()
+}
+
+func (w *Workload) stopped() bool {
+	select {
+	case <-w.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *Workload) writer(id int) {
+	defer w.wg.Done()
+	p := w.Client.NewProducer(w.Acks)
+	key := []byte(fmt.Sprintf("w%d", id))
+	for seq := 0; !w.stopped(); seq++ {
+		value := fmt.Sprintf("w%d-%d", id, seq)
+		part, off, err := p.Send(w.Topic, key, []byte(value))
+		w.Hist.RecordSend(Send{
+			Writer: id, Seq: seq, Partition: part, Value: value,
+			Acks: w.Acks, Acked: err == nil, Offset: off,
+		})
+		if w.Pause > 0 {
+			time.Sleep(w.Pause)
+		}
+	}
+}
+
+func (w *Workload) consumer(partition int32) {
+	defer w.wg.Done()
+	k := w.Client.NewConsumer(w.Topic, partition, 0)
+	k.MaxWait = 20 * time.Millisecond
+	for !w.stopped() {
+		recs, err := k.Poll()
+		if err != nil {
+			continue // the cluster may be mid-failover; just try again
+		}
+		w.Hist.RecordRead(partition, recs)
+	}
+}
+
+// ReadFinal reads every committed record of every partition of topic. Call
+// it after the workload has stopped and the cluster has settled.
+func ReadFinal(cl *client.Client, topic string) (map[int32][]storage.Record, error) {
+	n, err := cl.Partitions(topic)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int32][]storage.Record)
+	for p := int32(0); p < n; p++ {
+		k := cl.NewConsumer(topic, p, 0)
+		var all []storage.Record
+		for empty := 0; empty < 3; {
+			recs, err := k.Poll()
+			if err != nil {
+				return nil, fmt.Errorf("partition %d: %w", p, err)
+			}
+			if len(recs) == 0 {
+				empty++ // nothing new: after a few of these we're at the end
+				continue
+			}
+			empty = 0
+			all = append(all, recs...)
+		}
+		out[p] = all
+	}
+	return out, nil
+}
