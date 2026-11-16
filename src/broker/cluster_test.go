@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ type cluster struct {
 
 	mu      sync.Mutex
 	brokers map[controller.BrokerID]*Broker
+	logs    []string // every broker's debug log lines, in order
 }
 
 func brokerName(id controller.BrokerID) string { return fmt.Sprintf("b%d", id) }
@@ -90,6 +92,11 @@ func (c *cluster) start(id controller.BrokerID) *Broker {
 		FetchMaxWait:      testFetchWait,
 		FetchBackoff:      20 * time.Millisecond,
 		ProduceTimeout:    waitLong,
+		Logf: func(format string, args ...any) {
+			c.mu.Lock()
+			c.logs = append(c.logs, fmt.Sprintf(format, args...))
+			c.mu.Unlock()
+		},
 	})
 	if err != nil {
 		c.t.Fatal(err)
@@ -131,6 +138,19 @@ func (c *cluster) crash(id controller.BrokerID) {
 	if b != nil {
 		b.Close()
 	}
+}
+
+// logsContaining returns the broker log lines that contain substr.
+func (c *cluster) logsContaining(substr string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, l := range c.logs {
+		if strings.Contains(l, substr) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 func (c *cluster) broker(id controller.BrokerID) *Broker {

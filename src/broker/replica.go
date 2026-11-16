@@ -115,6 +115,9 @@ func (b *Broker) becomeLeaderLocked(r *replica) {
 		// ISR member that never fetches is dropped.
 		r.followers[id] = &followerState{leo: -1, lastCaughtUp: now, lastFetchLEO: -1}
 	}
+	// If this broker is the whole ISR, everything it has is committed now;
+	// don't wait for the next produce to notice.
+	r.recomputeHWLocked(b.cfg.ID)
 	b.cfg.Logf("broker %d: leader of %s-%d epoch %d (LEO %d, HW %d)",
 		b.cfg.ID, r.topic, r.partition, r.state.LeaderEpoch, r.epochStart, r.hw)
 }
