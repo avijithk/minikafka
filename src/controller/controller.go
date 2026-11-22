@@ -42,6 +42,7 @@ type Controller struct {
 	brokers map[BrokerID]*brokerState
 	topics  map[string][]PartitionState // indexed by partition number
 	version int64                       // number of changes applied
+	nextPID int64                       // next producer ID to hand out
 }
 
 // change is one entry in the controller log: a set of partition states to
@@ -49,6 +50,9 @@ type Controller struct {
 // crash can never leave a half-created topic.
 type change struct {
 	Partitions []PartitionState
+	// NextProducerID, when set, records that every producer ID below it
+	// has been handed out.
+	NextProducerID int64 `json:",omitempty"`
 }
 
 // Open starts a controller, replaying its log from Dir if one exists.
@@ -126,6 +130,9 @@ func (c *Controller) commit(ch change) error {
 }
 
 func (c *Controller) apply(ch change) {
+	if ch.NextProducerID > c.nextPID {
+		c.nextPID = ch.NextProducerID
+	}
 	for _, p := range ch.Partitions {
 		parts := c.topics[p.Topic]
 		for int32(len(parts)) <= p.Partition {
@@ -191,6 +198,22 @@ func (c *Controller) CreateTopic(req CreateTopicRequest) (CreateTopicResponse, e
 		return CreateTopicResponse{}, err
 	}
 	return CreateTopicResponse{Partitions: clonePartitions(c.topics[req.Name])}, nil
+}
+
+// AllocateProducerID hands out a new producer ID for an idempotent
+// producer. IDs are never reused, even across controller restarts: the
+// counter is fsynced before the ID is returned.
+func (c *Controller) AllocateProducerID() (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return 0, ErrClosed
+	}
+	id := c.nextPID
+	if err := c.commit(change{NextProducerID: id + 1}); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // DescribeTopic returns the current state of every partition of a topic.

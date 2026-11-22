@@ -456,6 +456,10 @@ func (b *Broker) Produce(req ProduceRequest) ProduceReply {
 	if r == nil {
 		return ProduceReply{Err: ErrUnknownPartition, Leader: controller.NoLeader}
 	}
+	pid, firstSeq, lastSeq, code := batchProducer(&req)
+	if code != OK {
+		return ProduceReply{Err: code}
+	}
 	timeout := b.cfg.ProduceTimeout
 	if req.TimeoutMs > 0 {
 		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
@@ -467,22 +471,49 @@ func (b *Broker) Produce(req ProduceRequest) ProduceReply {
 		return ProduceReply{Err: ErrNotLeader, Leader: r.state.Leader, LeaderEpoch: r.state.LeaderEpoch}
 	}
 	epoch := r.state.LeaderEpoch
-	recs := make([]storage.Record, len(req.Records))
-	for i, pr := range req.Records {
-		recs[i] = storage.Record{Key: pr.Key, Value: pr.Value, ProducerID: pr.ProducerID, Sequence: pr.Sequence}
-	}
-	base, err := r.log.AppendAsLeader(epoch, recs)
-	if err != nil {
-		return ProduceReply{Err: ErrStorage, Leader: b.cfg.ID, LeaderEpoch: epoch}
-	}
-	r.recomputeHWLocked(b.cfg.ID)
-	r.signalLocked() // wake fetchers waiting for new data
+	reply := ProduceReply{Leader: b.cfg.ID, LeaderEpoch: epoch}
 
-	reply := ProduceReply{BaseOffset: base, Leader: b.cfg.ID, LeaderEpoch: epoch}
+	duplicate := false
+	if pid != storage.NoProducerID {
+		if r.producers == nil {
+			reply.Err = ErrStorage
+			return reply
+		}
+		off, appendIt, code := r.checkSequenceLocked(pid, firstSeq, lastSeq)
+		if code != OK {
+			reply.Err = code
+			return reply
+		}
+		if !appendIt {
+			// A retry of a batch that already landed: answer with the
+			// original offset, after it commits (idempotent batches are
+			// always Acks=All).
+			duplicate = true
+			reply.BaseOffset, reply.Duplicate = off, true
+		}
+	}
+	if !duplicate {
+		recs := make([]storage.Record, len(req.Records))
+		for i, pr := range req.Records {
+			recs[i] = storage.Record{Key: pr.Key, Value: pr.Value, ProducerID: pr.ProducerID, Sequence: pr.Sequence}
+		}
+		base, err := r.log.AppendAsLeader(epoch, recs)
+		if err != nil {
+			reply.Err = ErrStorage
+			return reply
+		}
+		for i := range recs {
+			r.trackLocked(pid, recs[i].Sequence, base+int64(i))
+		}
+		r.recomputeHWLocked(b.cfg.ID)
+		r.signalLocked() // wake fetchers waiting for new data
+		reply.BaseOffset = base
+	}
+
 	if req.Acks == AcksLeader {
 		return reply
 	}
-	last := base + int64(len(recs)) - 1
+	last := reply.BaseOffset + int64(len(req.Records)) - 1
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	for {

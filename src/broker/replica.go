@@ -28,6 +28,10 @@ type replica struct {
 	epochStart   int64 // LEO when this broker became leader in this epoch
 	followers    map[controller.BrokerID]*followerState
 	alterPending bool // an AlterISR request is in flight
+	// producers is the idempotent-producer duplicate table (see
+	// idempotence.go), rebuilt from the log on becoming leader. nil means
+	// the rebuild failed, and idempotent writes are refused.
+	producers map[int64]*producerState
 
 	// Follower-only: stops the fetch loop for the current epoch.
 	stopFetch context.CancelFunc
@@ -92,6 +96,7 @@ func (b *Broker) applyStateLocked(r *replica, st controller.PartitionState) {
 	}
 	r.followers = nil
 	r.alterPending = false
+	r.producers = nil
 
 	switch {
 	case st.Leader == b.cfg.ID:
@@ -114,6 +119,10 @@ func (b *Broker) becomeLeaderLocked(r *replica) {
 		// Unknown progress; a grace period of one LagTimeout before an
 		// ISR member that never fetches is dropped.
 		r.followers[id] = &followerState{leo: -1, lastCaughtUp: now, lastFetchLEO: -1}
+	}
+	if err := r.rebuildProducersLocked(); err != nil {
+		r.producers = nil
+		b.cfg.Logf("broker %d: rebuild producer state for %s-%d: %v", b.cfg.ID, r.topic, r.partition, err)
 	}
 	// If this broker is the whole ISR, everything it has is committed now;
 	// don't wait for the next produce to notice.

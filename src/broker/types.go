@@ -76,7 +76,11 @@ type ProduceRequest struct {
 // retry. If Err is ErrTimeout or ErrNotLeader on an Acks=All request, the
 // records may or may not end up committed.
 type ProduceReply struct {
-	BaseOffset  int64
+	BaseOffset int64
+	// Duplicate is set when an idempotent batch was a retry of one that
+	// had already landed: BaseOffset is the original's, nothing new was
+	// written.
+	Duplicate   bool
 	Err         ErrCode
 	Leader      controller.BrokerID
 	LeaderEpoch int32
@@ -147,6 +151,13 @@ const (
 	ErrTimeout // Acks=All records not committed in time
 	ErrStorage
 	ErrNotReplica // fetch from a broker that isn't a replica
+	// ErrOutOfOrderSequence: an idempotent batch skips sequence numbers;
+	// an earlier batch hasn't landed yet. Retry once it has.
+	ErrOutOfOrderSequence
+	// ErrDuplicateSequence: an idempotent batch is a retry of one that
+	// landed too long ago for its offset to be remembered. Nothing was
+	// written; treat it as success with an unknown offset.
+	ErrDuplicateSequence
 )
 
 var errNames = map[ErrCode]string{
@@ -160,6 +171,8 @@ var errNames = map[ErrCode]string{
 	ErrTimeout:            "timed out waiting for commit",
 	ErrStorage:            "storage error",
 	ErrNotReplica:         "not a replica of this partition",
+	ErrOutOfOrderSequence: "out-of-order sequence number",
+	ErrDuplicateSequence:  "duplicate of an old batch",
 }
 
 func (e ErrCode) Error() string {

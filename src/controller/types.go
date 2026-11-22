@@ -116,6 +116,12 @@ type AlterISRRequest struct {
 	NewISR         []BrokerID
 }
 
+// AllocateProducerIDRequest asks for a new idempotent-producer ID.
+// (gob can't send a struct with no exported fields, hence Client.)
+type AllocateProducerIDRequest struct {
+	Client string // optional, for debugging only
+}
+
 // ErrCode is the error type returned by every controller operation.
 type ErrCode int32
 

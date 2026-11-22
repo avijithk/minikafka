@@ -58,6 +58,17 @@ func (s *Service) AlterISR(req *AlterISRRequest, reply *AlterISRReply) error {
 	return nil
 }
 
+type AllocateProducerIDReply struct {
+	ProducerID int64
+	Err        ErrCode
+}
+
+func (s *Service) AllocateProducerID(req *AllocateProducerIDRequest, reply *AllocateProducerIDReply) error {
+	id, err := s.c.AllocateProducerID()
+	reply.ProducerID, reply.Err = id, toCode(err)
+	return nil
+}
+
 // toCode turns an error from the Controller into an ErrCode. Every error
 // the Controller returns is already an ErrCode.
 func toCode(err error) ErrCode {
