@@ -16,7 +16,14 @@
 //     partition gets increasing offsets for its acknowledged messages.
 //
 // Duplicates (the same message written twice because a reply was lost
-// and the client retried) are allowed in Sprint 1 and only counted.
+// and the client retried) are allowed for plain producers and only
+// counted. With History.ExactlyOnce set (idempotent producers) two more
+// checks run:
+//
+//  6. No duplicates: no value appears in the logs more than once.
+//  7. Idempotent order: every one of a writer's messages that is in a
+//     partition's log, acknowledged or not, is at a higher offset than
+//     the writer's earlier messages there.
 package checker
 
 import (
@@ -47,6 +54,10 @@ type read struct {
 
 // History collects sends and reads from many goroutines.
 type History struct {
+	// ExactlyOnce turns on the idempotent-producer checks (6 and 7). Set
+	// it before the run.
+	ExactlyOnce bool
+
 	mu    sync.Mutex
 	sends []Send
 	reads []read
@@ -106,6 +117,11 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 		sent[s.Value] = true
 	}
 	seen := make(map[string]int)
+	type place struct {
+		partition int32
+		offset    int64
+	}
+	where := make(map[string][]place)
 	for p, recs := range final {
 		for i, r := range recs {
 			if r.Offset != int64(i) {
@@ -114,15 +130,20 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 			}
 			v := string(r.Value)
 			seen[v]++
+			where[v] = append(where[v], place{p, r.Offset})
 			// 2. No phantoms.
 			if !sent[v] {
 				bad("partition %d offset %d: %q was never sent", p, i, v)
 			}
 		}
 	}
-	for _, n := range seen {
+	for v, n := range seen {
 		if n > 1 {
 			rep.Duplicates += n - 1
+			// 6. No duplicates.
+			if h.ExactlyOnce {
+				bad("DUPLICATE: %q is in the logs %d times, at %v", v, n, where[v])
+			}
 		}
 	}
 
@@ -183,6 +204,30 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 			if list[i].Offset <= list[i-1].Offset {
 				bad("ORDER: writer %d partition %d: seq %d at offset %d but later seq %d at offset %d",
 					k.writer, k.partition, list[i-1].Seq, list[i-1].Offset, list[i].Seq, list[i].Offset)
+			}
+		}
+	}
+
+	// 7. Idempotent order: everything of a writer's that landed in a
+	// partition is in send order, including messages whose send failed.
+	if h.ExactlyOnce {
+		landed := make(map[key][]Send)
+		for _, s := range h.sends {
+			for _, pl := range where[s.Value] {
+				if pl.partition == s.Partition {
+					s.Offset = pl.offset
+					k := key{s.Writer, s.Partition}
+					landed[k] = append(landed[k], s)
+				}
+			}
+		}
+		for k, list := range landed {
+			sort.Slice(list, func(i, j int) bool { return list[i].Seq < list[j].Seq })
+			for i := 1; i < len(list); i++ {
+				if list[i].Offset <= list[i-1].Offset {
+					bad("IDEMPOTENT ORDER: writer %d partition %d: seq %d is at offset %d but later seq %d is at offset %d",
+						k.writer, k.partition, list[i-1].Seq, list[i-1].Offset, list[i].Seq, list[i].Offset)
+				}
 			}
 		}
 	}

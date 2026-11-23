@@ -115,3 +115,43 @@ func TestCountsDuplicates(t *testing.T) {
 		t.Fatalf("duplicates: %s", rep)
 	}
 }
+
+// ---------------------------------------------------------------------
+// Exactly-once checks (idempotent producers)
+// ---------------------------------------------------------------------
+
+func TestExactlyOnceCleanHistory(t *testing.T) {
+	h := History{ExactlyOnce: true}
+	h.RecordSend(acked(0, 0, "a", 0))
+	// Send failed (gave up), but the batch did land, in order.
+	h.RecordSend(Send{Writer: 0, Seq: 1, Value: "b", Acks: broker.AcksAll})
+	h.RecordSend(acked(0, 2, "c", 2))
+	h.RecordSend(acked(1, 0, "x", 3))
+	if rep := h.Check(map[int32][]storage.Record{0: log("a", "b", "c", "x")}); !rep.OK() {
+		t.Fatalf("clean history flagged: %s", rep)
+	}
+}
+
+func TestExactlyOnceDetectsDuplicate(t *testing.T) {
+	h := History{ExactlyOnce: true}
+	h.RecordSend(acked(0, 0, "a", 0))
+	h.RecordSend(acked(0, 1, "b", 2))
+	// A retry of "a" was written again instead of being recognised.
+	rep := h.Check(map[int32][]storage.Record{0: log("a", "a", "b")})
+	wantViolation(t, rep, "DUPLICATE")
+}
+
+func TestExactlyOnceDetectsUnackedReorder(t *testing.T) {
+	h := History{ExactlyOnce: true}
+	h.RecordSend(acked(0, 0, "a", 0))
+	h.RecordSend(Send{Writer: 0, Seq: 1, Value: "b", Acks: broker.AcksAll}) // failed
+	h.RecordSend(acked(0, 2, "c", 1))
+	// The failed "b" landed after the later "c": its retry was out of order.
+	rep := h.Check(map[int32][]storage.Record{0: log("a", "c", "b")})
+	wantViolation(t, rep, "IDEMPOTENT ORDER")
+	// Without ExactlyOnce the same history is fine (only acked sends count).
+	h.ExactlyOnce = false
+	if rep := h.Check(map[int32][]storage.Record{0: log("a", "c", "b")}); !rep.OK() {
+		t.Fatalf("plain history flagged: %s", rep)
+	}
+}

@@ -3,6 +3,7 @@ package checker
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"minikafka/broker"
@@ -17,13 +18,18 @@ import (
 // all of a writer's messages go to one partition and its order can be
 // checked.
 type Workload struct {
-	Client    *client.Client
-	Topic     string
-	Writers   int
-	Acks      broker.Acks
-	Consumers bool          // also read every partition during the run
-	Pause     time.Duration // wait between one writer's sends (0 = none)
-	Hist      *History
+	Client  *client.Client
+	Topic   string
+	Writers int
+	Acks    broker.Acks
+	// Idempotent makes the writers idempotent producers (Acks is then
+	// always AcksAll). Set Hist.ExactlyOnce too, to check for duplicates.
+	Idempotent bool
+	Consumers  bool          // also read every partition during the run
+	Pause      time.Duration // wait between one writer's sends (0 = none)
+	Hist       *History
+
+	duplicates atomic.Int64 // retries the leaders recognised, summed over writers
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -56,6 +62,10 @@ func (w *Workload) Stop() {
 	w.wg.Wait()
 }
 
+// Duplicates returns how many retries the leaders recognised as already
+// written (idempotent writers only). Call it after Stop.
+func (w *Workload) Duplicates() int64 { return w.duplicates.Load() }
+
 func (w *Workload) stopped() bool {
 	select {
 	case <-w.stop:
@@ -68,13 +78,18 @@ func (w *Workload) stopped() bool {
 func (w *Workload) writer(id int) {
 	defer w.wg.Done()
 	p := w.Client.NewProducer(w.Acks)
+	acks := w.Acks
+	if w.Idempotent {
+		p, acks = w.Client.NewIdempotentProducer(), broker.AcksAll
+	}
+	defer func() { w.duplicates.Add(p.Stats().Duplicates) }()
 	key := []byte(fmt.Sprintf("w%d", id))
 	for seq := 0; !w.stopped(); seq++ {
 		value := fmt.Sprintf("w%d-%d", id, seq)
 		part, off, err := p.Send(w.Topic, key, []byte(value))
 		w.Hist.RecordSend(Send{
 			Writer: id, Seq: seq, Partition: part, Value: value,
-			Acks: w.Acks, Acked: err == nil, Offset: off,
+			Acks: acks, Acked: err == nil, Offset: off,
 		})
 		if w.Pause > 0 {
 			time.Sleep(w.Pause)

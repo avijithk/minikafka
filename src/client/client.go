@@ -8,8 +8,9 @@
 // changes are therefore invisible to callers except as extra latency.
 //
 // Delivery: retrying a produce whose reply was lost can write the records
-// twice, so the producer is at-least-once. Exactly-once (idempotent
-// producer) is Sprint 2.
+// twice, so a plain producer is at-least-once. An idempotent producer
+// (NewIdempotentProducer) numbers its records so the leader can drop
+// retries, and writes each message exactly once.
 package client
 
 import (
