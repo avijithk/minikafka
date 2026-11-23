@@ -16,6 +16,9 @@ type Faults struct {
 	DropReply   float64       // chance the reply is lost (handler did run)
 	Duplicate   float64       // chance the handler runs a second time
 	MaxDelay    time.Duration // each call waits a random time in [0, MaxDelay]
+	// Only, if set, limits the faults to calls for which it returns true
+	// (for example only broker-to-broker links). Other calls are perfect.
+	Only func(from, to string) bool
 }
 
 // SimNet is an in-process network. Nodes are identified by name. Tests can
@@ -126,6 +129,9 @@ func (n *SimNet) call(from, to, method string, args, reply any) error {
 	// thread-safe).
 	n.mu.Lock()
 	f := n.faults
+	if f.Only != nil && !f.Only(from, to) {
+		f = Faults{}
+	}
 	dropRequest := n.rng.Float64() < f.DropRequest
 	dropReply := n.rng.Float64() < f.DropReply
 	duplicate := n.rng.Float64() < f.Duplicate

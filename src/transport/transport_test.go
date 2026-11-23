@@ -261,3 +261,19 @@ func TestTCPTimeout(t *testing.T) {
 		t.Fatal("late reply was written after the timeout")
 	}
 }
+
+func TestSimFaultsOnlyOnChosenLinks(t *testing.T) {
+	n, ctr := newSim(t)
+	n.SetFaults(Faults{DropRequest: 1, Only: func(from, to string) bool { return from == "bad" }})
+	if _, err := add(t, n.Caller("bad"), "s", 1); err != ErrUnreachable {
+		t.Fatalf("faulty link: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		if _, err := add(t, n.Caller("good"), "s", 1); err != nil {
+			t.Fatalf("clean link: %v", err)
+		}
+	}
+	if ctr.count() != 20 {
+		t.Fatalf("handler ran %d times, want 20", ctr.count())
+	}
+}

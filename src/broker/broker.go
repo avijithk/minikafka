@@ -270,7 +270,12 @@ func (b *Broker) sendAlterISR(r *replica, req controller.AlterISRRequest) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.alterPending = false
+	// A reply from an older leader epoch must not clear a newer request's
+	// pending state (the epoch change already reset it).
+	if r.leadingLocked(b.cfg.ID) && r.state.LeaderEpoch == req.LeaderEpoch {
+		r.alterPending = false
+		r.pendingISR = nil
+	}
 	if err != nil {
 		return // retried on the next ISR check
 	}

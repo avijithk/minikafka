@@ -28,6 +28,11 @@ type replica struct {
 	epochStart   int64 // LEO when this broker became leader in this epoch
 	followers    map[controller.BrokerID]*followerState
 	alterPending bool // an AlterISR request is in flight
+	// pendingISR is the ISR that in-flight request asks for. Until the
+	// controller answers, the HW is computed over the current ISR plus
+	// anyone being added (the "maximal ISR", as in Kafka's KIP-497), so
+	// the HW can't pass a follower that is about to join the ISR.
+	pendingISR []controller.BrokerID
 	// producers is the idempotent-producer duplicate table (see
 	// idempotence.go), rebuilt from the log on becoming leader. nil means
 	// the rebuild failed, and idempotent writes are refused.
@@ -96,6 +101,7 @@ func (b *Broker) applyStateLocked(r *replica, st controller.PartitionState) {
 	}
 	r.followers = nil
 	r.alterPending = false
+	r.pendingISR = nil
 	r.producers = nil
 
 	switch {
@@ -144,14 +150,15 @@ func (b *Broker) becomeFollowerLocked(r *replica) {
 }
 
 // recomputeHWLocked moves a leader's HW up to the smallest LEO in the
-// confirmed ISR. It returns whether the HW moved. Until every ISR member
+// confirmed ISR, plus any follower an in-flight AlterISR is adding (see
+// pendingISR). It returns whether the HW moved. Until every one of them
 // has fetched at least once in this epoch, the HW stays where it is.
 func (r *replica) recomputeHWLocked(me controller.BrokerID) bool {
 	if !r.leadingLocked(me) {
 		return false
 	}
 	min := r.log.LogEndOffset()
-	for _, id := range r.state.ISR {
+	for _, id := range r.maximalISRLocked() {
 		if id == me {
 			continue
 		}
@@ -215,7 +222,21 @@ func (b *Broker) maybeAlterISRLocked(r *replica) {
 	}
 	if b.spawn(func() { b.sendAlterISR(r, req) }) {
 		r.alterPending = true
+		r.pendingISR = want
 	}
+}
+
+// maximalISRLocked is the confirmed ISR plus any follower a pending
+// AlterISR would add. Counting a follower that may not join only makes the
+// HW more cautious; leaving out one that is about to join is unsafe.
+func (r *replica) maximalISRLocked() []controller.BrokerID {
+	out := append([]controller.BrokerID(nil), r.state.ISR...)
+	for _, id := range r.pendingISR {
+		if !contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func cloneState(p controller.PartitionState) controller.PartitionState {

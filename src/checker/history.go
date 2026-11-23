@@ -163,14 +163,16 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 		}
 	}
 
-	// 5. Per-writer order of acknowledged sends within a partition.
+	// 5. Per-writer order of acknowledged sends within a partition. Only
+	// AcksAll writes count: an AcksLeader write can be lost in a failover,
+	// and then the writer's next message reuses its offset.
 	type key struct {
 		writer    int
 		partition int32
 	}
 	byWriter := make(map[key][]Send)
 	for _, s := range h.sends {
-		if s.Acked {
+		if s.Acked && s.Acks == broker.AcksAll {
 			k := key{s.Writer, s.Partition}
 			byWriter[k] = append(byWriter[k], s)
 		}
