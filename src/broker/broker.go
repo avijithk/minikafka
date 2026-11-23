@@ -78,6 +78,8 @@ type Broker struct {
 	replicas map[string]*replica // key: partitionKey(topic, partition)
 	closed   bool
 	ready    bool // the first (Starting) heartbeat has succeeded
+
+	coord *coordinator // consumer-group coordinator (group.go)
 }
 
 // New makes a broker. Partition logs already in cfg.Dir are reopened (and
@@ -91,12 +93,14 @@ func New(cfg Config) (*Broker, error) {
 		return nil, fmt.Errorf("broker: own ID %d missing from Peers", cfg.ID)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Broker{
+	b := &Broker{
 		cfg:      cfg,
 		ctx:      ctx,
 		cancel:   cancel,
 		replicas: make(map[string]*replica),
-	}, nil
+	}
+	b.coord = newCoordinator(b)
+	return b, nil
 }
 
 // Ready reports whether the broker has registered with the controller
@@ -519,15 +523,31 @@ func (b *Broker) Produce(req ProduceRequest) ProduceReply {
 		return reply
 	}
 	last := reply.BaseOffset + int64(len(req.Records)) - 1
+	switch code := b.awaitCommitLocked(r, epoch, last, timeout); code {
+	case OK:
+		return reply
+	case ErrNotLeader:
+		// Lost leadership: the outcome is unknown to us.
+		return ProduceReply{Err: ErrNotLeader, Leader: r.state.Leader, LeaderEpoch: r.state.LeaderEpoch}
+	default:
+		reply.Err = code
+		return reply
+	}
+}
+
+// awaitCommitLocked waits (releasing r.mu meanwhile) until every record up
+// to offset last is committed while this broker still leads r in epoch.
+// It returns OK, ErrNotLeader if leadership was lost (or the broker is
+// closing), or ErrTimeout.
+func (b *Broker) awaitCommitLocked(r *replica, epoch int32, last int64, timeout time.Duration) ErrCode {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	for {
 		if !r.leadingLocked(b.cfg.ID) || r.state.LeaderEpoch != epoch {
-			// Lost leadership: the outcome is unknown to us.
-			return ProduceReply{Err: ErrNotLeader, Leader: r.state.Leader, LeaderEpoch: r.state.LeaderEpoch}
+			return ErrNotLeader
 		}
 		if r.hw > last {
-			return reply
+			return OK
 		}
 		ch := r.notify
 		r.mu.Unlock()
@@ -537,14 +557,12 @@ func (b *Broker) Produce(req ProduceRequest) ProduceReply {
 		case <-deadline.C:
 			r.mu.Lock()
 			if r.hw > last && r.leadingLocked(b.cfg.ID) && r.state.LeaderEpoch == epoch {
-				return reply
+				return OK
 			}
-			reply.Err = ErrTimeout
-			return reply
+			return ErrTimeout
 		case <-b.ctx.Done():
 			r.mu.Lock()
-			reply.Err = ErrNotLeader
-			return reply
+			return ErrNotLeader
 		}
 	}
 }

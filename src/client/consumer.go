@@ -8,8 +8,8 @@ import (
 )
 
 // Consumer reads one partition in order, starting at a given offset. It
-// only ever sees committed records. (Consumer groups and stored offsets
-// are Sprint 2.) A Consumer is not safe for concurrent use.
+// only ever sees committed records. For consumer groups with stored
+// offsets, see GroupConsumer. A Consumer is not safe for concurrent use.
 type Consumer struct {
 	c         *Client
 	topic     string

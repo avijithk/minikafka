@@ -158,21 +158,41 @@ const (
 	// landed too long ago for its offset to be remembered. Nothing was
 	// written; treat it as success with an unknown offset.
 	ErrDuplicateSequence
+	// Consumer-group errors (see group.go).
+	//
+	// ErrNotCoordinator: this broker doesn't lead the group's offsets
+	// partition. Refresh metadata and retry.
+	ErrNotCoordinator
+	// ErrUnknownMember: the coordinator doesn't know this member (it was
+	// expired, or the coordinator moved). Rejoin.
+	ErrUnknownMember
+	// ErrIllegalGeneration: the request is from an old generation. Rejoin.
+	ErrIllegalGeneration
+	// ErrRebalanceInProgress: the group is rebalancing. Rejoin.
+	ErrRebalanceInProgress
+	// ErrNotAssigned: a commit for a partition the member doesn't own in
+	// this generation.
+	ErrNotAssigned
 )
 
 var errNames = map[ErrCode]string{
-	OK:                    "ok",
-	ErrInvalidRequest:     "invalid request",
-	ErrUnknownPartition:   "unknown partition",
-	ErrNotLeader:          "not the leader",
-	ErrFencedLeaderEpoch:  "fenced leader epoch",
-	ErrUnknownLeaderEpoch: "unknown leader epoch",
-	ErrOffsetOutOfRange:   "offset out of range",
-	ErrTimeout:            "timed out waiting for commit",
-	ErrStorage:            "storage error",
-	ErrNotReplica:         "not a replica of this partition",
-	ErrOutOfOrderSequence: "out-of-order sequence number",
-	ErrDuplicateSequence:  "duplicate of an old batch",
+	OK:                     "ok",
+	ErrInvalidRequest:      "invalid request",
+	ErrUnknownPartition:    "unknown partition",
+	ErrNotLeader:           "not the leader",
+	ErrFencedLeaderEpoch:   "fenced leader epoch",
+	ErrUnknownLeaderEpoch:  "unknown leader epoch",
+	ErrOffsetOutOfRange:    "offset out of range",
+	ErrTimeout:             "timed out waiting for commit",
+	ErrStorage:             "storage error",
+	ErrNotReplica:          "not a replica of this partition",
+	ErrOutOfOrderSequence:  "out-of-order sequence number",
+	ErrDuplicateSequence:   "duplicate of an old batch",
+	ErrNotCoordinator:      "not the group coordinator",
+	ErrUnknownMember:       "unknown group member",
+	ErrIllegalGeneration:   "old group generation",
+	ErrRebalanceInProgress: "group is rebalancing",
+	ErrNotAssigned:         "partition not assigned to this member",
 }
 
 func (e ErrCode) Error() string {

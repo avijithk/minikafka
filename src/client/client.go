@@ -1,5 +1,6 @@
-// Package client is the MiniKafka client library: topic admin, a producer
-// and a simple per-partition consumer.
+// Package client is the MiniKafka client library: topic admin, producers
+// (plain and idempotent), a simple per-partition consumer, and consumer
+// groups (GroupConsumer).
 //
 // The client asks the controller where partition leaders are (Metadata)
 // and caches the answer. When a broker says it isn't the leader, or can't
