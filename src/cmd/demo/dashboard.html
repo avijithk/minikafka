@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniKafka Order Pipeline</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #667085; --line: #e4e7ec;
+  --good: #12805c; --good-bg: #e7f6ef; --warn: #b54708; --warn-bg: #fef3e6;
+  --bad: #c0362c; --bad-bg: #fdecea; --accent: #3b5bdb; --chip: #eef0f4;
+  --w1: #3b5bdb; --w2: #0f9d8a; --w3: #d9480f; --w4: #9c36b5; --w5: #2b8a3e; --w6: #c2255c; --w7: #1c7ed6; --w8: #e67700;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --panel: #171a21; --ink: #e6e8ec; --muted: #98a2b3; --line: #2a2f3a;
+    --good: #4cc38a; --good-bg: #133326; --warn: #f5a524; --warn-bg: #3a2a10;
+    --bad: #f06b5f; --bad-bg: #3b1714; --accent: #7c95ff; --chip: #232733;
+    --w1: #7c95ff; --w2: #38d9c0; --w3: #ff8a4c; --w4: #d07ae6; --w5: #69db7c; --w6: #f06595; --w7: #4dabf7; --w8: #ffc04d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+h1 { font-size: 18px; margin: 0; font-weight: 650; }
+h1 small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+  margin: 0 0 12px; font-weight: 600; }
+main { padding: 20px 24px 40px; display: grid; gap: 16px; max-width: 1400px; margin: 0 auto; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+.row { display: grid; gap: 16px; }
+.kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.two { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+@media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .two { grid-template-columns: 1fr; } }
+.kpi .label { color: var(--muted); font-size: 12px; }
+.kpi .value { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.kpi .note { font-size: 12px; color: var(--muted); }
+.kpi.good { border-color: var(--good); background: var(--good-bg); }
+.kpi.good .value { color: var(--good); }
+.kpi.warn { border-color: var(--warn); background: var(--warn-bg); }
+.kpi.warn .value { color: var(--warn); }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+  font-size: 12px; background: var(--chip); color: var(--ink); white-space: nowrap; }
+.pill.good { background: var(--good-bg); color: var(--good); }
+.pill.bad { background: var(--bad-bg); color: var(--bad); }
+.pill.warn { background: var(--warn-bg); color: var(--warn); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.spacer { flex: 1; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+th { font-size: 12px; color: var(--muted); font-weight: 500; }
+tr:last-child td { border-bottom: 0; }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.chip { display: inline-block; min-width: 26px; text-align: center; padding: 1px 7px; border-radius: 6px;
+  font-size: 12px; font-weight: 600; background: var(--chip); color: var(--muted); }
+.chip.in { background: var(--good-bg); color: var(--good); }
+.chip.out { background: var(--bad-bg); color: var(--bad); text-decoration: line-through; }
+.chip.leader { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wchip { color: #fff; }
+.bar { display: grid; grid-template-columns: 70px 1fr 90px; align-items: center; gap: 10px; margin: 8px 0; }
+.bar .track { height: 12px; background: var(--chip); border-radius: 6px; overflow: hidden; }
+.bar .fill { height: 100%; background: var(--accent); border-radius: 6px; transition: width .4s; }
+.bar .amt { text-align: right; font-variant-numeric: tabular-nums; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
+.card.down { opacity: .6; border-style: dashed; }
+.card .title { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+.card .meta { color: var(--muted); font-size: 12px; }
+.btns { display: flex; gap: 6px; flex-wrap: wrap; }
+button { font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+button:hover { border-color: var(--accent); }
+button.danger { color: var(--bad); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .4; cursor: default; }
+.rate { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.rate input { width: 140px; }
+.log { max-height: 260px; overflow: auto; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.log div { display: grid; grid-template-columns: 80px 1fr; gap: 8px; border-bottom: 1px dashed var(--line); padding: 2px 0; }
+.log time { color: var(--muted); }
+#err { color: var(--bad); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MiniKafka <small>live order pipeline</small></h1>
+  <span id="ctl" class="pill"></span>
+  <span id="coord" class="pill"></span>
+  <span class="spacer"></span>
+  <label class="rate">Store rate
+    <input id="rate" type="range" min="0" max="200" step="10">
+    <b id="rateVal"></b>/s
+  </label>
+  <button id="heal">Heal network</button>
+  <span id="err"></span>
+</header>
+<main>
+  <section class="row kpis">
+    <div class="panel kpi"><div class="label">Orders sent (acked)</div><div class="value" id="sent">0</div><div class="note" id="failed"></div></div>
+    <div class="panel kpi"><div class="label">Orders processed</div><div class="value" id="processed">0</div><div class="note">each order counted once</div></div>
+    <div class="panel kpi" id="missingCard"><div class="label">Acked, not yet processed</div><div class="value" id="missing">0</div><div class="note" id="missingNote"></div></div>
+    <div class="panel kpi"><div class="label">Redeliveries</div><div class="value" id="redelivered">0</div><div class="note">at-least-once at work</div></div>
+    <div class="panel kpi"><div class="label">Revenue</div><div class="value" id="revenue">$0</div><div class="note">sum over processed orders</div></div>
+  </section>
+
+  <section class="row two">
+    <div class="panel">
+      <h2>Partitions of "orders"</h2>
+      <table>
+        <thead><tr><th>Partition</th><th>Leader</th><th>Epoch</th><th>Replicas (ISR in green)</th><th>Committed (HW)</th><th>Owned by</th><th></th></tr></thead>
+        <tbody id="parts"></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Revenue by region</h2>
+      <div id="regions"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Brokers</h2>
+    <div class="cards" id="brokers"></div>
+  </section>
+
+  <section class="panel">
+    <h2 style="display:flex;justify-content:space-between;align-items:center">Workers (consumer group)
+      <button class="primary" id="addWorker">Add worker</button></h2>
+    <div class="cards" id="workers"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Events</h2>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => n.toLocaleString();
+const money = c => "$" + (c / 100).toLocaleString(undefined, { maximumFractionDigits: 0 });
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const wcolor = id => `var(--w${((id - 1) % 8) + 1})`;
+let rateTouched = false;
+
+async function act(action, id = 0) {
+  try {
+    const r = await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, id }) });
+    $("err").textContent = r.ok ? "" : await r.text();
+  } catch (e) { $("err").textContent = String(e); }
+  refresh();
+}
+
+function render(s) {
+  $("ctl").className = "pill " + (s.controller ? "good" : "bad");
+  $("ctl").innerHTML = `<span class="dot"></span>Controller ${s.controller ? "up" : "down"}` +
+    (s.controller ? ` <button data-a="kill-controller">Crash</button>` : ` <button data-a="restart-controller">Restart</button>`);
+  $("coord").className = "pill";
+  $("coord").textContent = s.coordinator > 0 ? `Group coordinator: broker ${s.coordinator}` : "Group coordinator: none";
+  if (!rateTouched) { $("rate").value = s.rate; }
+  $("rateVal").textContent = $("rate").value;
+
+  $("sent").textContent = fmt(s.sent);
+  $("failed").textContent = s.failed ? `${fmt(s.failed)} gave up (may still land)` : "idempotent producer, keyed by customer";
+  $("processed").textContent = fmt(s.processed);
+  $("missing").textContent = fmt(s.missing);
+  $("missingCard").className = "panel kpi " + (s.missing === 0 ? "good" : "warn");
+  $("missingNote").textContent = s.missing === 0 ? "nothing lost" : "in flight or waiting for a rebalance";
+  $("redelivered").textContent = fmt(s.redelivered);
+  const total = Object.values(s.revenueCents).reduce((a, b) => a + b, 0);
+  $("revenue").textContent = money(total);
+
+  const top = Math.max(1, ...Object.values(s.revenueCents));
+  $("regions").innerHTML = ["north", "south", "east", "west", "central"].map(r => {
+    const c = s.revenueCents[r] || 0;
+    return `<div class="bar"><span>${r}</span><div class="track"><div class="fill" style="width:${(100 * c / top).toFixed(1)}%"></div></div><span class="amt">${money(c)}</span></div>`;
+  }).join("");
+
+  $("parts").innerHTML = (s.partitions || []).map(p => {
+    const reps = (p.replicas || []).map(id => {
+      const inISR = (p.isr || []).includes(id);
+      return `<span class="chip ${inISR ? "in" : "out"} ${id === p.leader ? "leader" : ""}" title="${inISR ? "in ISR" : "out of ISR"}${id === p.leader ? ", leader" : ""}">b${id}</span>`;
+    }).join("");
+    const owner = p.owner ? `<span class="chip wchip" style="background:${wcolor(p.owner)}">w${p.owner}</span>` : `<span class="pill warn">unowned</span>`;
+    const leader = p.leader > 0 ? `b${p.leader}` : `<span class="pill bad">none</span>`;
+    return `<tr><td>${p.partition}</td><td>${leader}</td><td>${p.epoch}</td><td><div class="chips">${reps}</div></td>
+      <td>${p.hw >= 0 ? fmt(p.hw) : "–"}</td><td>${owner}</td>
+      <td><button class="danger" data-a="isolate-leader" data-id="${p.partition}" ${p.leader > 0 ? "" : "disabled"}>Cut off leader</button></td></tr>`;
+  }).join("") + (s.stale ? `<tr><td colspan="7"><span class="pill bad">controller down: showing its last known state</span></td></tr>` : "");
+
+  $("brokers").innerHTML = (s.brokers || []).map(b => {
+    const status = !b.running ? `<span class="pill bad"><span class="dot"></span>crashed</span>`
+      : b.isolated ? `<span class="pill warn"><span class="dot"></span>cut off</span>`
+      : `<span class="pill good"><span class="dot"></span>up</span>`;
+    return `<div class="card ${b.running ? "" : "down"}">
+      <div class="title">Broker ${b.id} ${status}</div>
+      <div class="meta">leads ${b.leads} partition${b.leads === 1 ? "" : "s"}${b.id === s.coordinator ? " · group coordinator" : ""}</div>
+      <div class="btns">${b.running
+        ? `<button class="danger" data-a="kill-broker" data-id="${b.id}">Crash</button><button data-a="isolate-broker" data-id="${b.id}" ${b.isolated ? "disabled" : ""}>Cut off</button>`
+        : `<button data-a="restart-broker" data-id="${b.id}">Restart</button>`}</div></div>`;
+  }).join("");
+
+  $("workers").innerHTML = (s.workers || []).map(w => {
+    const parts = (w.partitions || []).map(p => `<span class="chip">p${p}</span>`).join("") || `<span class="meta">${w.alive ? "no partitions" : ""}</span>`;
+    return `<div class="card ${w.alive ? "" : "down"}">
+      <div class="title"><span><span class="chip wchip" style="background:${wcolor(w.id)}">w${w.id}</span> Worker ${w.id}</span>
+        ${w.alive ? `<span class="pill">gen ${w.generation < 0 ? "–" : w.generation}</span>` : `<span class="pill bad">crashed</span>`}</div>
+      <div class="chips">${parts}</div>
+      <div class="meta">${fmt(w.processed)} records handled</div>
+      <div class="btns">${w.alive ? `<button class="danger" data-a="kill-worker" data-id="${w.id}">Crash</button>` : ""}</div></div>`;
+  }).join("");
+
+  $("log").innerHTML = (s.events || []).map(e =>
+    `<div><time>${new Date(e.at).toLocaleTimeString()}</time><span>${esc(e.text)}</span></div>`).join("");
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state");
+    if (r.ok) render(await r.json());
+  } catch (e) { $("err").textContent = "dashboard can't reach the demo: " + e; }
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-a]");
+  if (b) act(b.dataset.a, Number(b.dataset.id || 0));
+});
+$("heal").onclick = () => act("heal");
+$("addWorker").onclick = () => act("add-worker");
+$("rate").oninput = () => { rateTouched = true; $("rateVal").textContent = $("rate").value; };
+$("rate").onchange = () => { act("set-rate", Number($("rate").value)); rateTouched = false; };
+refresh();
+setInterval(refresh, 500);
+</script>
+</body>
+</html>
