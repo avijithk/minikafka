@@ -113,6 +113,16 @@ func (g *GroupConsumer) Assignment() []broker.TopicPartition {
 	return append([]broker.TopicPartition(nil), g.assigned...)
 }
 
+// Positions returns, for each owned partition, the offset of the next
+// record Poll will return there: exactly what Commit would save.
+func (g *GroupConsumer) Positions() []broker.OffsetCommit {
+	out := make([]broker.OffsetCommit, len(g.assigned))
+	for i, tp := range g.assigned {
+		out[i] = broker.OffsetCommit{Topic: tp.Topic, Partition: tp.Partition, Offset: g.readers[i].Offset()}
+	}
+	return out
+}
+
 // Poll returns the next records from the member's partitions (possibly
 // none, if nothing arrived within MaxWait). It joins the group first if
 // needed, heartbeats, and rejoins transparently when the group
@@ -177,11 +187,7 @@ func (g *GroupConsumer) Commit() error {
 		Group: g.group, CoordPartition: g.coordPart,
 		MemberID: g.memberID, Generation: g.generation,
 	}
-	for i, tp := range g.assigned {
-		req.Offsets = append(req.Offsets, broker.OffsetCommit{
-			Topic: tp.Topic, Partition: tp.Partition, Offset: g.readers[i].Offset(),
-		})
-	}
+	req.Offsets = g.Positions()
 	_, err := coordCall(g, "CommitOffsets", &req, func(r *broker.CommitOffsetsReply) broker.ErrCode { return r.Err })
 	if needsRejoin(err) {
 		g.leaveGeneration()

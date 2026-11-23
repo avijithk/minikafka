@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,11 @@ import (
 // Writer i sends "w<i>-<seq>" with key "w<i>", one message at a time, so
 // all of a writer's messages go to one partition and its order can be
 // checked.
+//
+// With GroupMembers > 0, that many consumer-group members also consume
+// the topic. Each loops: Poll, record the records as processed, Commit
+// (and record the commit). So a member commits only what it has
+// processed, which is what makes the group at-least-once.
 type Workload struct {
 	Client  *client.Client
 	Topic   string
@@ -29,10 +35,27 @@ type Workload struct {
 	Pause      time.Duration // wait between one writer's sends (0 = none)
 	Hist       *History
 
+	Group        string
+	GroupMembers int
+	GroupConfig  client.GroupConfig
+	// MemberClient, if set, gives member i its own client (for example
+	// with its own network name, so a test can cut it off). Default Client.
+	MemberClient func(i int) *client.Client
+
 	duplicates atomic.Int64 // retries the leaders recognised, summed over writers
 
-	stop chan struct{}
-	wg   sync.WaitGroup
+	stop        chan struct{}
+	stopWriters chan struct{}
+	writersOnce sync.Once
+	wg          sync.WaitGroup // everyone
+	writerWG    sync.WaitGroup // writers only
+	members     []*memberCtl
+}
+
+type memberCtl struct {
+	crash     chan struct{}
+	crashOnce sync.Once
+	done      chan struct{}
 }
 
 // Start launches the writers (and consumers) in the background.
@@ -42,9 +65,17 @@ func (w *Workload) Start() error {
 		return err
 	}
 	w.stop = make(chan struct{})
+	w.stopWriters = make(chan struct{})
 	for i := 0; i < w.Writers; i++ {
 		w.wg.Add(1)
+		w.writerWG.Add(1)
 		go w.writer(i)
+	}
+	for i := 0; i < w.GroupMembers; i++ {
+		m := &memberCtl{crash: make(chan struct{}), done: make(chan struct{})}
+		w.members = append(w.members, m)
+		w.wg.Add(1)
+		go w.member(i, m)
 	}
 	if w.Consumers {
 		for p := int32(0); p < n; p++ {
@@ -58,8 +89,35 @@ func (w *Workload) Start() error {
 // Stop tells everyone to finish and waits for them. A send in progress is
 // allowed to finish (or give up) and is recorded.
 func (w *Workload) Stop() {
+	w.StopWriters()
 	close(w.stop)
 	w.wg.Wait()
+}
+
+// StopWriters stops only the writers (consumers keep going, e.g. to
+// drain the topic) and waits for them.
+func (w *Workload) StopWriters() {
+	w.writersOnce.Do(func() { close(w.stopWriters) })
+	w.writerWG.Wait()
+}
+
+// CrashMember makes group member i crash right after it next finishes
+// processing a batch, before committing it, and waits for that. It
+// doesn't leave the group; the coordinator only notices when its session
+// expires.
+func (w *Workload) CrashMember(i int) {
+	m := w.members[i]
+	m.crashOnce.Do(func() { close(m.crash) })
+	<-m.done
+}
+
+func (w *Workload) writersStopped() bool {
+	select {
+	case <-w.stopWriters:
+		return true
+	default:
+		return false
+	}
 }
 
 // Duplicates returns how many retries the leaders recognised as already
@@ -77,6 +135,7 @@ func (w *Workload) stopped() bool {
 
 func (w *Workload) writer(id int) {
 	defer w.wg.Done()
+	defer w.writerWG.Done()
 	p := w.Client.NewProducer(w.Acks)
 	acks := w.Acks
 	if w.Idempotent {
@@ -84,7 +143,7 @@ func (w *Workload) writer(id int) {
 	}
 	defer func() { w.duplicates.Add(p.Stats().Duplicates) }()
 	key := []byte(fmt.Sprintf("w%d", id))
-	for seq := 0; !w.stopped(); seq++ {
+	for seq := 0; !w.writersStopped(); seq++ {
 		value := fmt.Sprintf("w%d-%d", id, seq)
 		part, off, err := p.Send(w.Topic, key, []byte(value))
 		w.Hist.RecordSend(Send{
@@ -93,6 +152,59 @@ func (w *Workload) writer(id int) {
 		})
 		if w.Pause > 0 {
 			time.Sleep(w.Pause)
+		}
+	}
+}
+
+// member runs consumer-group member i until Stop (then it leaves the
+// group) or CrashMember (then it just stops).
+func (w *Workload) member(i int, ctl *memberCtl) {
+	defer w.wg.Done()
+	defer close(ctl.done)
+	cl := w.Client
+	if w.MemberClient != nil {
+		cl = w.MemberClient(i)
+	}
+	g := cl.NewGroupConsumer(w.Group, w.GroupConfig)
+	g.Subscribe(w.Topic)
+	id := g.MemberID()
+	lastGen := int32(-1)
+	for {
+		select {
+		case <-w.stop:
+			g.Close()
+			return
+		default:
+		}
+		recs, pollErr := g.Poll()
+		if gen := g.Generation(); gen >= 0 && gen != lastGen {
+			w.Hist.RecordAssignment(id, gen, g.Assignment())
+			lastGen = gen
+		}
+		if len(recs) > 0 {
+			w.Hist.RecordProcessed(id, recs)
+		}
+		select {
+		case <-ctl.crash:
+			return // processed, never committed
+		default:
+		}
+		// Commit even after a failed Poll: what was processed is still
+		// processed. A member that was replaced gets its commit rejected.
+		gen, offsets := g.Generation(), g.Positions()
+		start := w.Hist.BeginCommit()
+		err := g.Commit()
+		if gen >= 0 && len(offsets) > 0 {
+			outcome := CommitAccepted
+			if errors.Is(err, client.ErrRebalanced) {
+				outcome = CommitRejected
+			} else if err != nil {
+				outcome = CommitUnknown
+			}
+			w.Hist.RecordCommit(start, id, gen, offsets, outcome)
+		}
+		if pollErr != nil || err != nil {
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 }

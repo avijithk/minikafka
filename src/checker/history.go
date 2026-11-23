@@ -15,6 +15,8 @@
 //  5. Per-writer order: a writer that sends one message at a time to a
 //     partition gets increasing offsets for its acknowledged messages.
 //
+// Consumer groups add checks 8 and 9; see groups.go.
+//
 // Duplicates (the same message written twice because a reply was lost
 // and the client retried) are allowed for plain producers and only
 // counted. With History.ExactlyOnce set (idempotent producers) two more
@@ -57,10 +59,19 @@ type History struct {
 	// ExactlyOnce turns on the idempotent-producer checks (6 and 7). Set
 	// it before the run.
 	ExactlyOnce bool
+	// GroupDrained says consumer-group members ran until they had
+	// processed every record, so check 9b applies. Set it before Check.
+	GroupDrained bool
 
 	mu    sync.Mutex
 	sends []Send
 	reads []read
+
+	// Consumer-group events (groups.go), numbered by step.
+	step      int64
+	assigns   []assignEvent
+	processed []processEvent
+	commits   []commitEvent
 }
 
 // RecordSend records the outcome of one send.
@@ -82,15 +93,18 @@ func (h *History) RecordRead(p int32, recs []storage.Record) {
 // Report is the result of Check.
 type Report struct {
 	Sent, Acked, Reads, Duplicates int
-	Violations                     []string
+	// Consumer groups: records processed, and commits accepted, rejected
+	// and of unknown outcome.
+	Processed, Commits, RejectedCommits, UnknownCommits int
+	Violations                                          []string
 }
 
 // OK reports whether no property was violated.
 func (r Report) OK() bool { return len(r.Violations) == 0 }
 
 func (r Report) String() string {
-	s := fmt.Sprintf("sent %d, acked %d, live reads %d, duplicates %d, violations %d",
-		r.Sent, r.Acked, r.Reads, r.Duplicates, len(r.Violations))
+	s := fmt.Sprintf("sent %d, acked %d, live reads %d, duplicates %d%s, violations %d",
+		r.Sent, r.Acked, r.Reads, r.Duplicates, r.groupSummary(), len(r.Violations))
 	for i, v := range r.Violations {
 		if i == 20 {
 			s += fmt.Sprintf("\n  ... and %d more", len(r.Violations)-20)
@@ -231,5 +245,6 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 			}
 		}
 	}
+	h.checkGroupsLocked(final, &rep, bad)
 	return rep
 }

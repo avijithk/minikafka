@@ -6,16 +6,19 @@
 //	go run ./cmd/bench -mode throughput -brokers 1 -rf 1 -nosync
 //	go run ./cmd/bench -mode latency
 //	go run ./cmd/bench -mode failover
+//	go run ./cmd/bench -mode rebalance -partitions 6
 //
 // Modes (metrics from the proposal):
 //
 //	throughput  messages/s committed with AcksAll
 //	latency     p50 and p99 time from Send until a consumer has the message
 //	failover    time from killing a leader until writes succeed again
+//	rebalance   time from a group member joining, leaving, or crashing
+//	            until every partition is being read again
 //
-// Rebalance time needs consumer groups (Sprint 2). Running brokers on
-// separate machines, for the scaling results, also comes later; this
-// program only needs the same cluster interface to be pointed at them.
+// Running brokers on separate machines, for the scaling results, comes
+// later; this program only needs the same cluster interface to be
+// pointed at them.
 package main
 
 import (
@@ -35,7 +38,7 @@ import (
 )
 
 var (
-	mode       = flag.String("mode", "throughput", "throughput, latency or failover")
+	mode       = flag.String("mode", "throughput", "throughput, latency, failover or rebalance")
 	brokers    = flag.Int("brokers", 3, "number of brokers")
 	rf         = flag.Int("rf", 3, "replication factor (copies of each partition)")
 	partitions = flag.Int("partitions", 3, "partitions in the benchmark topic")
@@ -46,6 +49,8 @@ var (
 	duration   = flag.Duration("duration", 5*time.Second, "how long each run sends for")
 	runs       = flag.Int("runs", 5, "runs per benchmark; the median is reported")
 	session    = flag.Duration("session", 2*time.Second, "controller session timeout (failover)")
+	members    = flag.Int("members", 2, "group members at the start (rebalance)")
+	groupSess  = flag.Duration("groupsession", 3*time.Second, "consumer-group session timeout (rebalance)")
 )
 
 const topic = "bench"
@@ -112,6 +117,8 @@ func runOnce() []float64 {
 		return []float64{p50, p99}
 	case "failover":
 		return []float64{failover(c, cl)}
+	case "rebalance":
+		return rebalance(cl)
 	}
 	log.Fatalf("unknown -mode %q", *mode)
 	return nil
@@ -123,6 +130,8 @@ func format(res []float64) string {
 		return fmt.Sprintf("%.0f msg/s", res[0])
 	case "latency":
 		return fmt.Sprintf("p50 %.2f ms, p99 %.2f ms", res[0], res[1])
+	case "rebalance":
+		return fmt.Sprintf("join %.0f ms, leave %.0f ms, crash %.0f ms", res[0], res[1], res[2])
 	default:
 		return fmt.Sprintf("%.0f ms", res[0])
 	}
