@@ -279,12 +279,14 @@ func (c *Controller) Heartbeat(req HeartbeatRequest) (HeartbeatResponse, error) 
 			return HeartbeatResponse{}, err
 		}
 	}
-	// ... and then, like any broker coming back, takes over partitions
-	// that were waiting for it because it was their last ISR member.
-	if req.Starting || b.fenced {
-		if err := c.commitPartitions(c.brokerBackLocked(req.BrokerID)); err != nil {
-			return HeartbeatResponse{}, err
-		}
+	// ... and then, like any live broker, takes over partitions that are
+	// waiting for it because it is their last ISR member. This runs on
+	// every heartbeat, not only when a broker comes back from being
+	// fenced: fencing isn't persisted, so after a controller restart a
+	// leaderless partition would otherwise wait forever. With nothing
+	// leaderless, it changes nothing and writes nothing.
+	if err := c.commitPartitions(c.brokerBackLocked(req.BrokerID)); err != nil {
+		return HeartbeatResponse{}, err
 	}
 	b.lastHeartbeat = c.cfg.Now()
 	b.fenced = false

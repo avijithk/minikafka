@@ -44,12 +44,23 @@ type Workload struct {
 
 	duplicates atomic.Int64 // retries the leaders recognised, summed over writers
 
+	partitions int32
+	slots      []*writerSlot
+	nextWriter atomic.Int64   // writer IDs for producers started after a crash
+	abandoned  sync.WaitGroup // sends left running by crashed producers
+
 	stop        chan struct{}
 	stopWriters chan struct{}
 	writersOnce sync.Once
 	wg          sync.WaitGroup // everyone
 	writerWG    sync.WaitGroup // writers only
 	members     []*memberCtl
+}
+
+// writerSlot runs one writer at a time; CrashWriter replaces it.
+type writerSlot struct {
+	mu    sync.Mutex
+	crash chan struct{}
 }
 
 type memberCtl struct {
@@ -64,12 +75,16 @@ func (w *Workload) Start() error {
 	if err != nil {
 		return err
 	}
+	w.partitions = n
 	w.stop = make(chan struct{})
 	w.stopWriters = make(chan struct{})
+	w.nextWriter.Store(int64(w.Writers))
 	for i := 0; i < w.Writers; i++ {
+		s := &writerSlot{crash: make(chan struct{})}
+		w.slots = append(w.slots, s)
 		w.wg.Add(1)
 		w.writerWG.Add(1)
-		go w.writer(i)
+		go w.writerSlot(i, s)
 	}
 	for i := 0; i < w.GroupMembers; i++ {
 		m := &memberCtl{crash: make(chan struct{}), done: make(chan struct{})}
@@ -95,10 +110,28 @@ func (w *Workload) Stop() {
 }
 
 // StopWriters stops only the writers (consumers keep going, e.g. to
-// drain the topic) and waits for them.
+// drain the topic) and waits for them, including any send a crashed
+// writer left running.
 func (w *Workload) StopWriters() {
 	w.writersOnce.Do(func() { close(w.stopWriters) })
 	w.writerWG.Wait()
+	w.abandoned.Wait()
+}
+
+// CrashWriter crashes the producer in writer slot i, as if its process
+// died: a send in progress is abandoned (it may still land, and is
+// recorded as not acked) and the producer is never used again. A fresh
+// producer with a new writer ID (and, if idempotent, a new producer ID)
+// takes over the slot, like a restarted process. It returns at once.
+func (w *Workload) CrashWriter(i int) {
+	s := w.slots[i]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.crash:
+	default:
+		close(s.crash)
+	}
 }
 
 // CrashMember makes group member i crash right after it next finishes
@@ -133,27 +166,73 @@ func (w *Workload) stopped() bool {
 	}
 }
 
-func (w *Workload) writer(id int) {
+// writerSlot runs writers in slot i until the writers stop. The first one
+// has writer ID i; each crash starts a new one with a fresh ID.
+func (w *Workload) writerSlot(i int, s *writerSlot) {
 	defer w.wg.Done()
 	defer w.writerWG.Done()
+	id := i
+	for {
+		s.mu.Lock()
+		crash := s.crash
+		s.mu.Unlock()
+		if !w.writer(id, crash) {
+			return
+		}
+		s.mu.Lock()
+		s.crash = make(chan struct{})
+		s.mu.Unlock()
+		id = int(w.nextWriter.Add(1) - 1)
+	}
+}
+
+// writer sends w<id>-0, w<id>-1, ... until the writers stop (it returns
+// false) or crash is closed (it returns true).
+func (w *Workload) writer(id int, crash <-chan struct{}) bool {
 	p := w.Client.NewProducer(w.Acks)
 	acks := w.Acks
 	if w.Idempotent {
 		p, acks = w.Client.NewIdempotentProducer(), broker.AcksAll
 	}
-	defer func() { w.duplicates.Add(p.Stats().Duplicates) }()
 	key := []byte(fmt.Sprintf("w%d", id))
+	part := client.PartitionFor(key, w.partitions)
+	type result struct {
+		part int32
+		off  int64
+		err  error
+	}
 	for seq := 0; !w.writersStopped(); seq++ {
 		value := fmt.Sprintf("w%d-%d", id, seq)
-		part, off, err := p.Send(w.Topic, key, []byte(value))
-		w.Hist.RecordSend(Send{
-			Writer: id, Seq: seq, Partition: part, Value: value,
-			Acks: acks, Acked: err == nil, Offset: off,
-		})
+		done := make(chan result, 1)
+		w.abandoned.Add(1)
+		go func() {
+			defer w.abandoned.Done()
+			pt, off, err := p.Send(w.Topic, key, []byte(value))
+			done <- result{pt, off, err}
+		}()
+		select {
+		case r := <-done:
+			w.Hist.RecordSend(Send{
+				Writer: id, Seq: seq, Partition: r.part, Value: value,
+				Acks: acks, Acked: r.err == nil, Offset: r.off,
+			})
+		case <-crash:
+			// The process died mid-send: nobody learns the outcome.
+			w.Hist.RecordSend(Send{Writer: id, Seq: seq, Partition: part, Value: value, Acks: acks})
+			return true
+		}
 		if w.Pause > 0 {
 			time.Sleep(w.Pause)
 		}
+		select {
+		case <-crash:
+			w.duplicates.Add(p.Stats().Duplicates)
+			return true
+		default:
+		}
 	}
+	w.duplicates.Add(p.Stats().Duplicates)
+	return false
 }
 
 // member runs consumer-group member i until Stop (then it leaves the

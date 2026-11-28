@@ -112,6 +112,12 @@ func (p *Producer) choosePartition(key []byte, n int32) int32 {
 	if key == nil {
 		return int32(p.next.Add(1) % uint32(n))
 	}
+	return PartitionFor(key, n)
+}
+
+// PartitionFor is the partition, out of n, that a message with a non-nil
+// key goes to.
+func PartitionFor(key []byte, n int32) int32 {
 	h := fnv.New32a()
 	h.Write(key)
 	return int32(h.Sum32() % uint32(n))
