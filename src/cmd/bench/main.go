@@ -16,18 +16,30 @@
 //	rebalance   time from a group member joining, leaving, or crashing
 //	            until every partition is being read again
 //
-// Running brokers on separate machines, for the scaling results, comes
-// later; this program only needs the same cluster interface to be
-// pointed at them.
+// Remote mode: with -controller host:port, throughput and latency run over
+// real TCP against a cluster already started with cmd/controller and
+// cmd/broker (on separate machines, for the scaling results; see
+// scripts/bench-cluster.sh). Each run uses a fresh topic. -brokers and
+// -nosync then only label the output and must match how the servers were
+// started. Failover and rebalance stay in-process, because they kill and
+// start nodes on demand.
+//
+//	go run ./cmd/bench -controller ghc51.ghc.andrew.cmu.edu:19000 \
+//	    -mode throughput -brokers 3 -rf 3 -out results.csv
+//
+// -out appends one CSV row per run (and one for the median) for
+// scripts/plot_bench.py.
 package main
 
 import (
 	"encoding/binary"
+	"encoding/csv"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +47,7 @@ import (
 	"minikafka/broker"
 	"minikafka/client"
 	"minikafka/cluster"
+	"minikafka/transport"
 )
 
 var (
@@ -51,20 +64,37 @@ var (
 	session    = flag.Duration("session", 2*time.Second, "controller session timeout (failover)")
 	members    = flag.Int("members", 2, "group members at the start (rebalance)")
 	groupSess  = flag.Duration("groupsession", 3*time.Second, "consumer-group session timeout (rebalance)")
+	remote     = flag.String("controller", "", "controller host:port of a running cluster (remote mode: throughput and latency only)")
+	out        = flag.String("out", "", "append results to this CSV file")
+	setup      = flag.String("setup", "", "label for the CSV, e.g. ghc or local (default: remote or inprocess)")
 )
 
-const topic = "bench"
+// topic is the benchmark topic; remote runs each use a fresh one.
+var topic = "bench"
 
 func main() {
 	flag.Parse()
-	fmt.Printf("mode=%s brokers=%d rf=%d partitions=%d fsync=%v runs=%d\n",
-		*mode, *brokers, *rf, *partitions, !*noSync, *runs)
+	where := "in-process"
+	if *remote != "" {
+		where = "remote " + *remote
+		if *mode != "throughput" && *mode != "latency" {
+			log.Fatalf("-controller supports -mode throughput and latency only")
+		}
+	}
+	fmt.Printf("mode=%s brokers=%d rf=%d partitions=%d fsync=%v runs=%d (%s)\n",
+		*mode, *brokers, *rf, *partitions, !*noSync, *runs, where)
 
 	var results [][]float64 // one slice of numbers per run
 	for i := 0; i < *runs; i++ {
-		res := runOnce()
+		var res []float64
+		if *remote != "" {
+			res = runRemote(i)
+		} else {
+			res = runOnce()
+		}
 		fmt.Printf("  run %d: %s\n", i+1, format(res))
 		results = append(results, res)
+		record(strconv.Itoa(i+1), res)
 	}
 	median := make([]float64, len(results[0]))
 	for j := range median {
@@ -75,6 +105,93 @@ func main() {
 		median[j] = percentile(col, 50)
 	}
 	fmt.Printf("median: %s\n", format(median))
+	record("median", median)
+}
+
+// csvHeader is the -out format: one row per run plus a "median" row.
+// value2 is only used by latency (p99) and rebalance (leave, crash).
+var csvHeader = []string{"setup", "mode", "brokers", "rf", "partitions", "fsync", "run", "value1", "value2", "value3"}
+
+func record(run string, res []float64) {
+	if *out == "" {
+		return
+	}
+	label := *setup
+	if label == "" {
+		label = "inprocess"
+		if *remote != "" {
+			label = "remote"
+		}
+	}
+	_, err := os.Stat(*out)
+	newFile := os.IsNotExist(err)
+	f, err := os.OpenFile(*out, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+	w := csv.NewWriter(f)
+	if newFile {
+		w.Write(csvHeader)
+	}
+	row := []string{label, *mode, strconv.Itoa(*brokers), strconv.Itoa(*rf), strconv.Itoa(*partitions),
+		strconv.FormatBool(!*noSync), run, "", "", ""}
+	for i, v := range res {
+		row[7+i] = strconv.FormatFloat(v, 'f', 3, 64)
+	}
+	w.Write(row)
+	w.Flush()
+	if err := w.Error(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// runRemote runs one benchmark against the cluster at -controller, on a
+// fresh topic so runs don't see each other's data.
+func runRemote(i int) []float64 {
+	cl := client.New(client.Config{
+		Controller: *remote,
+		Caller:     transport.NewTCPCaller(10 * time.Second),
+		Timeout:    30 * time.Second,
+	})
+	topic = fmt.Sprintf("bench-%d-%d", time.Now().UnixNano(), i)
+	if err := cl.CreateTopic(topic, int32(*partitions), int32(*rf)); err != nil {
+		log.Fatalf("create topic on %s: %v", *remote, err)
+	}
+	if err := waitRemoteStable(cl, 30*time.Second); err != nil {
+		log.Fatal(err)
+	}
+	switch *mode {
+	case "throughput":
+		return []float64{throughput(cl)}
+	default:
+		p50, p99 := latency(cl)
+		return []float64{p50, p99}
+	}
+}
+
+// waitRemoteStable waits until every partition of the topic has a leader
+// and a full ISR, as seen by the controller.
+func waitRemoteStable(cl *client.Client, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		parts, err := cl.Describe(topic)
+		ok := err == nil && len(parts) == *partitions
+		for _, p := range parts {
+			if p.Leader < 0 || len(p.ISR) != len(p.Replicas) {
+				ok = false
+			}
+		}
+		if ok {
+			// Give leaders a moment to learn their role from a heartbeat.
+			time.Sleep(500 * time.Millisecond)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("topic %s not ready after %v: %v %v", topic, timeout, parts, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // runOnce starts a fresh cluster, runs the chosen benchmark, and tears the
