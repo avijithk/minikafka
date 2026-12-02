@@ -24,9 +24,7 @@ func TestReplicateAndCommit(t *testing.T) {
 			t.Fatalf("batch %d at offset %d", i, base)
 		}
 	}
-	c.waitHW("t", 0, batches*per)
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", batches*per)
+	c.verify("t", 0, "m", batches*per)
 	if st := c.partition("t", 0); len(st.ISR) != 3 {
 		t.Fatalf("ISR shrank in the normal case: %v", st.ISR)
 	}
@@ -87,9 +85,7 @@ func TestNoUncommittedReads(t *testing.T) {
 	c.waitHW("t", 0, 5)
 
 	// Followers can still talk to the controller, but not to the leader.
-	for _, id := range p.Replicas[1:] {
-		c.net.Cut(brokerName(p.Leader), brokerName(id))
-	}
+	c.cut(p.Leader, p.Replicas[1:]...)
 	reply, err := c.produceTo(p.Leader, "t", 0, AcksLeader, time.Second, values("m", 5, 3))
 	if err != nil || reply.Err != OK || reply.BaseOffset != 5 {
 		t.Fatalf("Acks=Leader produce: %+v %v", reply, err)
@@ -134,9 +130,7 @@ func TestISRShrinkAndExpand(t *testing.T) {
 	c.net.HealAll()
 	c.waitISR("t", 0, 3)
 	c.produce("t", 0, AcksAll, values("m", 20, 10))
-	c.waitHW("t", 0, 30)
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", 30)
+	c.verify("t", 0, "m", 30)
 }
 
 // Proposal test 1 (and property 10): kill the leader while writing. A new
@@ -182,9 +176,7 @@ func TestZombieLeader(t *testing.T) {
 	c.waitHW("t", 0, 10)
 
 	c.net.Cut(brokerName(zombie), "controller")
-	for _, id := range p.Replicas[1:] {
-		c.net.Cut(brokerName(zombie), brokerName(id))
-	}
+	c.cut(zombie, p.Replicas[1:]...)
 
 	// The zombie still accepts the write (it doesn't know it's deposed),
 	// but must never report it committed.
@@ -241,6 +233,7 @@ func TestZombieLeader(t *testing.T) {
 
 // Proposal test 2 (normal case of it): a follower crashes, writes go on
 // without it, and when it restarts from disk it catches up and rejoins.
+// Its log is a prefix of the leader's, so it must not truncate anything.
 func TestFollowerRestart(t *testing.T) {
 	c := newCluster(t, 3)
 	p := c.createTopic("t", 1, 3)[0]
@@ -259,9 +252,10 @@ func TestFollowerRestart(t *testing.T) {
 	c.start(f)
 	c.waitISR("t", 0, 3)
 	c.produce("t", 0, AcksAll, values("m", 50, 10))
-	c.waitHW("t", 0, 60)
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", 60)
+	c.verify("t", 0, "m", 60)
+	if got := c.logsContaining(fmt.Sprintf("broker %d: truncating t-0", f)); len(got) != 0 {
+		t.Fatalf("follower truncated a matching log: %q", got)
+	}
 }
 
 // Proposal test 8: kill every replica, then restart them. Committed data
@@ -283,9 +277,7 @@ func TestAllReplicasCrashAndRestart(t *testing.T) {
 	}
 	c.produce("t", 0, AcksAll, values("m", 30, 10))
 	c.waitISR("t", 0, 3)
-	c.waitHW("t", 0, 40)
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", 40)
+	c.verify("t", 0, "m", 40)
 }
 
 // A follower or a stale broker answering for the wrong epoch is refused.
@@ -337,7 +329,5 @@ func TestReplicationUnderNetworkFaults(t *testing.T) {
 		c.produce("t", 0, AcksAll, values("m", i*5, 5))
 	}
 	c.net.SetFaults(transport.Faults{})
-	c.waitHW("t", 0, 150)
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", 150)
+	c.verify("t", 0, "m", 150)
 }

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"minikafka/controller"
 	"minikafka/storage"
 	"minikafka/transport"
 )
@@ -35,22 +34,7 @@ func (c *cluster) sendIdem(topic string, p int32, recs []ProduceRecord, timeout 
 // same batch until it gets an answer that isn't a temporary failure.
 func (c *cluster) sendIdemRetry(topic string, p int32, recs []ProduceRecord) ProduceReply {
 	c.t.Helper()
-	deadline := time.Now().Add(waitLong)
-	for {
-		if leader := c.partition(topic, p).Leader; leader != controller.NoLeader {
-			reply, err := c.produceTo(leader, topic, p, AcksAll, 3*time.Second, recs)
-			if err == nil {
-				switch reply.Err {
-				case OK, ErrDuplicateSequence, ErrInvalidRequest:
-					return reply
-				}
-			}
-		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("idempotent produce to %s-%d never succeeded", topic, p)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	return c.send(topic, p, AcksAll, recs, OK, ErrDuplicateSequence, ErrInvalidRequest)
 }
 
 func (c *cluster) newProducerID() int64 {
@@ -205,9 +189,7 @@ func TestIdempotentRetryOfUncommittedBatch(t *testing.T) {
 
 	// Followers can't replicate, so the first attempt can't commit and
 	// times out (as if its reply had been lost).
-	for _, id := range p.Replicas[1:] {
-		c.net.Cut(brokerName(p.Leader), brokerName(id))
-	}
+	c.cut(p.Leader, p.Replicas[1:]...)
 	first, err := c.sendIdem("t", 0, idem(pid, 0, 3, "a"), 100*time.Millisecond)
 	if err != nil || first.Err != ErrTimeout {
 		t.Fatalf("first attempt should time out: %+v %v", first, err)
@@ -228,10 +210,11 @@ func TestIdempotentRetryOfUncommittedBatch(t *testing.T) {
 	checkNoDuplicates(t, recs)
 }
 
-// After a leader failover, the new leader rebuilds the duplicate table
-// from its log: a retry of a batch the old leader acknowledged returns the
-// original offset instead of writing it twice.
-func TestIdempotenceSurvivesFailover(t *testing.T) {
+// A new leader rebuilds the duplicate table from its log, both after a
+// failover and after every replica restarts from disk: a retry of a batch
+// that was already acknowledged returns the original offset instead of
+// writing it twice, and the next batch goes on normally.
+func TestIdempotenceSurvivesFailoverAndRestart(t *testing.T) {
 	c := newCluster(t, 3)
 	p := c.createTopic("t", 1, 3)[0]
 	pid := c.newProducerID()
@@ -239,31 +222,18 @@ func TestIdempotenceSurvivesFailover(t *testing.T) {
 		c.sendIdemRetry("t", 0, idem(pid, int32(i*5), 5, "a"))
 	}
 	c.waitHW("t", 0, 15)
+	check := func(when string, seq int32, wantOffset int64, dup bool) {
+		t.Helper()
+		r := c.sendIdemRetry("t", 0, idem(pid, seq, 5, "a"))
+		if r.Err != OK || r.BaseOffset != wantOffset || r.Duplicate != dup {
+			t.Fatalf("%s: %+v", when, r)
+		}
+	}
 
 	c.crash(p.Leader)
 	// The last reply was "lost": the producer retries it on the new leader.
-	retry := c.sendIdemRetry("t", 0, idem(pid, 10, 5, "a"))
-	if retry.Err != OK || retry.BaseOffset != 10 || !retry.Duplicate {
-		t.Fatalf("retry on new leader: %+v", retry)
-	}
-	next := c.sendIdemRetry("t", 0, idem(pid, 15, 5, "a"))
-	if next.Err != OK || next.BaseOffset != 15 || next.Duplicate {
-		t.Fatalf("next batch on new leader: %+v", next)
-	}
-	recs := c.consume("t", 0)
-	if len(recs) != 20 {
-		t.Fatalf("log has %d records, want 20", len(recs))
-	}
-	checkNoDuplicates(t, recs)
-}
-
-// The duplicate table is rebuilt from disk after every replica restarts.
-func TestIdempotenceSurvivesFullRestart(t *testing.T) {
-	c := newCluster(t, 3)
-	p := c.createTopic("t", 1, 3)[0]
-	pid := c.newProducerID()
-	c.sendIdemRetry("t", 0, idem(pid, 0, 4, "a"))
-	c.waitHW("t", 0, 4)
+	check("retry on new leader", 10, 10, true)
+	check("next batch on new leader", 15, 15, false)
 
 	for _, id := range p.Replicas {
 		c.crash(id)
@@ -271,14 +241,13 @@ func TestIdempotenceSurvivesFullRestart(t *testing.T) {
 	for _, id := range p.Replicas {
 		c.start(id)
 	}
-	retry := c.sendIdemRetry("t", 0, idem(pid, 0, 4, "a"))
-	if retry.Err != OK || retry.BaseOffset != 0 || !retry.Duplicate {
-		t.Fatalf("retry after restart: %+v", retry)
+	check("retry after full restart", 15, 15, true)
+	check("next batch after full restart", 20, 20, false)
+	recs := c.consume("t", 0)
+	if len(recs) != 25 {
+		t.Fatalf("log has %d records, want 25", len(recs))
 	}
-	if r := c.sendIdemRetry("t", 0, idem(pid, 4, 1, "a")); r.Err != OK || r.BaseOffset != 4 {
-		t.Fatalf("next batch after restart: %+v", r)
-	}
-	checkNoDuplicates(t, c.consume("t", 0))
+	checkNoDuplicates(t, recs)
 }
 
 // With lost replies and duplicated requests everywhere, an idempotent

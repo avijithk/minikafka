@@ -150,7 +150,7 @@ func runRandomMix(t *testing.T, seed int64) {
 		t.Fatal(err)
 	}
 
-	f := &faultInjector{t: t, h: h, rng: rng, setup: setup, idempotent: setup.idempotent}
+	f := &faultInjector{t: t, h: h, rng: rng, setup: setup}
 	steps := 8 + rng.Intn(8)
 	for i := 0; i < steps; i++ {
 		time.Sleep(time.Duration(150+rng.Intn(250)) * time.Millisecond)
@@ -187,15 +187,13 @@ func runRandomMix(t *testing.T, seed int64) {
 // faultInjector applies one random fault per step and remembers what it
 // broke so repair can undo it.
 type faultInjector struct {
-	t          *testing.T
-	h          *harness
-	rng        *rand.Rand
-	setup      randomSetup
-	idempotent bool
+	t     *testing.T
+	h     *harness
+	rng   *rand.Rand
+	setup randomSetup
 
 	controllerDown bool
 	crashedMembers int
-	isolated       []string // node names cut off from everyone
 	done           []string
 }
 
@@ -203,20 +201,11 @@ func (f *faultInjector) note(format string, args ...any) {
 	f.done = append(f.done, fmt.Sprintf(format, args...))
 }
 
-func (f *faultInjector) deadBrokers() []controller.BrokerID {
+// brokers returns the brokers that are running (alive) or crashed.
+func (f *faultInjector) brokers(alive bool) []controller.BrokerID {
 	var out []controller.BrokerID
 	for _, id := range f.h.c.BrokerIDs() {
-		if f.h.c.Broker(id) == nil {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-func (f *faultInjector) liveBrokers() []controller.BrokerID {
-	var out []controller.BrokerID
-	for _, id := range f.h.c.BrokerIDs() {
-		if f.h.c.Broker(id) != nil {
+		if (f.h.c.Broker(id) != nil) == alive {
 			out = append(out, id)
 		}
 	}
@@ -231,7 +220,7 @@ func (f *faultInjector) step() {
 	c := f.h.c
 	switch f.rng.Intn(11) {
 	case 0, 1: // crash a broker (tests 1, 2, 8): a leader half the time
-		live := f.liveBrokers()
+		live := f.brokers(true)
 		if len(live) == 0 {
 			f.restartBroker()
 			return
@@ -248,9 +237,7 @@ func (f *faultInjector) step() {
 		f.restartBroker()
 	case 4: // cut a broker off from everyone: a zombie if it leads (test 3)
 		id := f.pickBroker(c.BrokerIDs())
-		name := cluster.BrokerAddr(id)
-		c.Net.Isolate(name)
-		f.isolated = append(f.isolated, name)
+		c.Net.Isolate(cluster.BrokerAddr(id))
 		f.note("isolate b%d", id)
 	case 5: // cut a link: broker-broker (followers lag, test 6) or broker-controller
 		ids := c.BrokerIDs()
@@ -267,7 +254,6 @@ func (f *faultInjector) step() {
 		f.note("cut b%d-%s", a, other)
 	case 6: // heal every cut and isolation
 		c.Heal()
-		f.isolated = nil
 		f.note("heal")
 	case 7: // message faults (tests 4, 5): sometimes broker links only
 		faults := transport.Faults{
@@ -314,16 +300,14 @@ func (f *faultInjector) step() {
 			go f.h.work.CrashMember(i)
 			f.note("crash member %d", i)
 		} else {
-			name := fmt.Sprintf("member%d", i)
-			c.Net.Isolate(name)
-			f.isolated = append(f.isolated, name)
+			c.Net.Isolate(fmt.Sprintf("member%d", i))
 			f.note("isolate member %d", i)
 		}
 	}
 }
 
 func (f *faultInjector) restartBroker() {
-	dead := f.deadBrokers()
+	dead := f.brokers(false)
 	if len(dead) == 0 {
 		return
 	}
@@ -344,7 +328,7 @@ func (f *faultInjector) repair() {
 			f.t.Fatal(err)
 		}
 	}
-	for _, id := range f.deadBrokers() {
+	for _, id := range f.brokers(false) {
 		if err := f.h.c.StartBroker(id); err != nil {
 			f.t.Fatal(err)
 		}

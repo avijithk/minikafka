@@ -4,7 +4,6 @@ import "testing"
 
 func TestEndOffsetForEpoch(t *testing.T) {
 	l := openT(t, t.TempDir())
-	defer l.Close()
 
 	if e, end := l.EndOffsetForEpoch(5); e != -1 || end != 0 {
 		t.Fatalf("empty log: (%d, %d)", e, end)

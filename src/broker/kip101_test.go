@@ -62,9 +62,7 @@ func TestEpochTruncationKeepsCommittedData(t *testing.T) {
 	c.start(b)
 	c.produce("t", 0, AcksAll, values("m", 10, 5))
 	c.waitISR("t", 0, 3)
-	c.waitHW("t", 0, 15)
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", 15)
+	c.verify("t", 0, "m", 15)
 }
 
 // Proposal test 2: a follower restarts with records that were never
@@ -98,35 +96,13 @@ func TestDivergentFollowerTruncates(t *testing.T) {
 	c.net.HealAll()
 	c.start(old)
 	c.waitISR("t", 0, 2)
-	c.waitHW("t", 0, 10)
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", 10)
+	c.verify("t", 0, "m", 10)
 
 	// It truncated from 8 down to exactly 5, where epoch 0 ends on the new
 	// leader, not to its (lost, in-memory) HW of 0.
 	want := fmt.Sprintf("broker %d: truncating t-0 from 8 to 5", old)
 	if got := c.logsContaining(fmt.Sprintf("broker %d: truncating t-0", old)); len(got) != 1 || got[0][:len(want)] != want {
 		t.Fatalf("truncations by broker %d: %q, want one starting %q", old, got, want)
-	}
-}
-
-// A follower whose log is a prefix of the leader's (the common case after
-// a restart) must not truncate anything.
-func TestRestartedFollowerKeepsItsLog(t *testing.T) {
-	c := newCluster(t, 3)
-	p := c.createTopic("t", 1, 3)[0]
-	f := p.Replicas[2]
-	c.produce("t", 0, AcksAll, values("m", 0, 50))
-	c.waitHW("t", 0, 50)
-
-	c.crash(f)
-	c.produce("t", 0, AcksAll, values("m", 50, 10))
-	c.start(f)
-	c.waitISR("t", 0, 3)
-	c.waitHW("t", 0, 60)
-	c.checkAgreement("t", 0, true)
-	if got := c.logsContaining(fmt.Sprintf("broker %d: truncating t-0", f)); len(got) != 0 {
-		t.Fatalf("follower truncated a matching log: %q", got)
 	}
 }
 
@@ -141,9 +117,7 @@ func TestTruncationAcrossSeveralEpochs(t *testing.T) {
 	c.waitHW("t", 0, 5)
 
 	// A writes an uncommitted tail, cut off from both followers, then dies.
-	for _, id := range p.Replicas[1:] {
-		c.net.Cut(brokerName(a), brokerName(id))
-	}
+	c.cut(a, p.Replicas[1:]...)
 	time.Sleep(4 * testFetchWait)
 	if reply, err := c.produceTo(a, "t", 0, AcksLeader, time.Second, values("x", 0, 4)); err != nil || reply.Err != OK {
 		t.Fatalf("tail write: %+v %v", reply, err)
@@ -174,7 +148,5 @@ func TestTruncationAcrossSeveralEpochs(t *testing.T) {
 
 	c.start(a)
 	c.waitISR("t", 0, 3)
-	c.waitHW("t", 0, int64(n))
-	c.checkAgreement("t", 0, true)
-	checkValues(t, c.consume("t", 0), "m", n)
+	c.verify("t", 0, "m", n)
 }

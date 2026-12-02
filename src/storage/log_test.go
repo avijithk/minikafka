@@ -24,6 +24,7 @@ func openT(t *testing.T, dir string) *Log {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	t.Cleanup(func() { l.Close() })
 	return l
 }
 
@@ -60,7 +61,6 @@ func checkAll(t *testing.T, l *Log, n int) {
 
 func TestAppendReadRoundTrip(t *testing.T) {
 	l := openT(t, t.TempDir())
-	defer l.Close()
 
 	base, err := l.AppendAsLeader(3, []Record{
 		{ProducerID: 42, Sequence: 7, Key: nil, Value: []byte("v")},
@@ -91,7 +91,6 @@ func TestAppendReadRoundTrip(t *testing.T) {
 
 func TestReadBounds(t *testing.T) {
 	l := openT(t, t.TempDir())
-	defer l.Close()
 	appendN(t, l, 0, 0, 10)
 
 	if recs, err := l.Read(10, 5, 0); err != nil || len(recs) != 0 {
@@ -127,7 +126,6 @@ func TestReopenKeepsData(t *testing.T) {
 	l.Close()
 
 	l = openT(t, dir)
-	defer l.Close()
 	checkAll(t, l, 100)
 	if l.LastEpoch() != 2 {
 		t.Fatalf("LastEpoch after reopen = %d", l.LastEpoch())
@@ -136,66 +134,53 @@ func TestReopenKeepsData(t *testing.T) {
 	checkAll(t, l, 101)
 }
 
-// A crash in the middle of a write leaves a partial frame at the end of the
-// file. Recovery must drop it and keep everything before it.
-func TestRecoveryTornWrite(t *testing.T) {
-	for _, cut := range []int{1, 3, 4, 8, 20} {
-		t.Run(fmt.Sprint(cut), func(t *testing.T) {
+// Recovery after a crash keeps every whole, valid record and cuts the file
+// at the first bad one: a torn final write (cut at several points), a
+// flipped byte inside a record, or garbage that claims a huge length.
+// The log then takes new appends at the right offsets.
+func TestRecovery(t *testing.T) {
+	tornAt := func(cut int) func([]byte) []byte {
+		return func(data []byte) []byte {
+			r := msg(20)
+			r.Offset = 20
+			return append(data, appendFrame(nil, &r)[:cut]...)
+		}
+	}
+	cases := []struct {
+		name   string
+		damage func([]byte) []byte
+		keep   int
+	}{
+		{"torn-1", tornAt(1), 20}, {"torn-3", tornAt(3), 20}, {"torn-4", tornAt(4), 20},
+		{"torn-8", tornAt(8), 20}, {"torn-20", tornAt(20), 20},
+		{"corrupt", func(data []byte) []byte {
+			frameLen := len(data) / 20 // all test frames are the same size
+			data[6*frameLen+frameOverhead+5] ^= 0xFF
+			return data
+		}, 6},
+		{"garbage-length", func(data []byte) []byte { return append(data, 0xFF, 0xFF, 0xFF, 0xFF, 1, 2, 3) }, 20},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			l := openT(t, dir)
 			appendN(t, l, 0, 0, 20)
 			l.Close()
-
 			path := filepath.Join(dir, LogFileName)
-			full, _ := os.ReadFile(path)
-			// Append a partial copy of a valid 21st frame.
-			r := msg(20)
-			r.Offset = 20
-			frame := appendFrame(nil, &r)
-			os.WriteFile(path, append(full, frame[:cut]...), 0o644)
+			data, _ := os.ReadFile(path)
+			os.WriteFile(path, tc.damage(data), 0o644)
 
 			l = openT(t, dir)
-			defer l.Close()
-			checkAll(t, l, 20)
-			if info, _ := os.Stat(path); info.Size() != int64(len(full)) {
-				t.Fatalf("torn tail not truncated: size %d want %d", info.Size(), len(full))
+			checkAll(t, l, tc.keep)
+			if tc.keep == 20 {
+				if info, _ := os.Stat(path); info.Size() != int64(len(data)) {
+					t.Fatalf("bad tail not truncated: size %d want %d", info.Size(), len(data))
+				}
 			}
-			appendN(t, l, 0, 20, 5)
-			checkAll(t, l, 25)
+			appendN(t, l, 0, tc.keep, 5)
+			checkAll(t, l, tc.keep+5)
 		})
 	}
-}
-
-// A flipped byte inside a record means it and everything after it are cut.
-func TestRecoveryCorruption(t *testing.T) {
-	dir := t.TempDir()
-	l := openT(t, dir)
-	appendN(t, l, 0, 0, 10)
-	l.Close()
-
-	path := filepath.Join(dir, LogFileName)
-	data, _ := os.ReadFile(path)
-	frameLen := len(data) / 10 // all test frames are the same size
-	data[6*frameLen+frameOverhead+5] ^= 0xFF
-	os.WriteFile(path, data, 0o644)
-
-	l = openT(t, dir)
-	defer l.Close()
-	checkAll(t, l, 6)
-}
-
-func TestRecoveryGarbageLength(t *testing.T) {
-	dir := t.TempDir()
-	l := openT(t, dir)
-	appendN(t, l, 0, 0, 5)
-	l.Close()
-	path := filepath.Join(dir, LogFileName)
-	data, _ := os.ReadFile(path)
-	os.WriteFile(path, append(data, 0xFF, 0xFF, 0xFF, 0xFF, 1, 2, 3), 0o644)
-
-	l = openT(t, dir)
-	defer l.Close()
-	checkAll(t, l, 5)
 }
 
 func TestTruncate(t *testing.T) {
@@ -221,7 +206,6 @@ func TestTruncate(t *testing.T) {
 	l.Close()
 
 	l = openT(t, dir)
-	defer l.Close()
 	checkAll(t, l, 15)
 	if l.LastEpoch() != 3 {
 		t.Fatalf("LastEpoch after reopen = %d", l.LastEpoch())
@@ -236,7 +220,6 @@ func TestTruncate(t *testing.T) {
 
 func TestAppendReplicatedChecks(t *testing.T) {
 	l := openT(t, t.TempDir())
-	defer l.Close()
 
 	good := []Record{
 		{Offset: 0, LeaderEpoch: 1, Value: []byte("a")},

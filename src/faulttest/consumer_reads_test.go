@@ -30,10 +30,7 @@ func TestConsumersReadOnlyCommittedDuringFailover(t *testing.T) {
 	const rounds = 4
 	for round := 0; round < rounds; round++ {
 		time.Sleep(300 * time.Millisecond)
-		st, err := h.c.Partition(h.topic, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		st := h.state(0)
 		leader := st.Leader
 		if leader == controller.NoLeader {
 			t.Fatalf("round %d: partition 0 has no leader", round)
@@ -41,13 +38,7 @@ func TestConsumersReadOnlyCommittedDuringFailover(t *testing.T) {
 		// One follower stops getting data. The HW stalls until the leader
 		// can drop it from the ISR (lag timeout 400ms), so the leader's
 		// Acks=Leader writes pile up above the HW.
-		var lagging controller.BrokerID
-		for _, id := range st.ISR {
-			if id != leader {
-				lagging = id
-				break
-			}
-		}
+		lagging := firstOther(st.ISR, leader)
 		h.c.Net.Cut(cluster.BrokerAddr(leader), cluster.BrokerAddr(lagging))
 		time.Sleep(200 * time.Millisecond)
 

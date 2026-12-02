@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -242,25 +243,44 @@ func (c *cluster) produceTo(id controller.BrokerID, topic string, p int32, acks 
 	return reply, err
 }
 
-// produce sends recs to the current leader, following leader changes and
-// retrying network errors, until it succeeds. (No idempotence yet, so a
-// retry after a lost reply could duplicate; tests avoid lossy faults here.)
+// send sends recs to the current leader, following leader changes and
+// retrying, until the reply is one of done. Plain records can duplicate if
+// a reply is lost, so tests that use plain records avoid lossy faults.
+func (c *cluster) send(topic string, p int32, acks Acks, recs []ProduceRecord, done ...ErrCode) ProduceReply {
+	c.t.Helper()
+	var reply ProduceReply
+	c.waitFor(fmt.Sprintf("produce to %s-%d", topic, p), func() bool {
+		leader := c.partition(topic, p).Leader
+		if leader == controller.NoLeader {
+			return false
+		}
+		r, err := c.produceTo(leader, topic, p, acks, 5*time.Second, recs)
+		reply = r
+		return err == nil && slices.Contains(done, r.Err)
+	})
+	return reply
+}
+
+// produce writes recs and returns their base offset.
 func (c *cluster) produce(topic string, p int32, acks Acks, recs []ProduceRecord) int64 {
 	c.t.Helper()
-	deadline := time.Now().Add(waitLong)
-	for {
-		leader := c.partition(topic, p).Leader
-		if leader != controller.NoLeader {
-			reply, err := c.produceTo(leader, topic, p, acks, 5*time.Second, recs)
-			if err == nil && reply.Err == OK {
-				return reply.BaseOffset
-			}
-		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("produce to %s-%d never succeeded", topic, p)
-		}
-		time.Sleep(20 * time.Millisecond)
+	return c.send(topic, p, acks, recs, OK).BaseOffset
+}
+
+// cut cuts broker id off from each broker in others.
+func (c *cluster) cut(id controller.BrokerID, others ...controller.BrokerID) {
+	for _, o := range others {
+		c.net.Cut(brokerName(id), brokerName(o))
 	}
+}
+
+// verify waits until every replica has n committed records, checks they
+// agree, and checks a consumer reads exactly prefix-0 .. prefix-(n-1).
+func (c *cluster) verify(topic string, p int32, prefix string, n int) {
+	c.t.Helper()
+	c.waitHW(topic, p, int64(n))
+	c.checkAgreement(topic, p, true)
+	checkValues(c.t, c.consume(topic, p), prefix, n)
 }
 
 // consume reads every committed record of a partition from the leader.

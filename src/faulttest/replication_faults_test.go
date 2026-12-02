@@ -8,11 +8,32 @@ import (
 	"time"
 
 	"minikafka/cluster"
+	"minikafka/controller"
 	"minikafka/transport"
 )
 
 // isBroker reports whether a SimNet node name is a broker ("b1", "b2", ...).
 func isBroker(name string) bool { return strings.HasPrefix(name, "b") }
+
+// state returns the controller's current state of partition p.
+func (h *harness) state(p int32) controller.PartitionState {
+	h.t.Helper()
+	st, err := h.c.Partition(h.topic, p)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return st
+}
+
+// firstOther returns the first broker in ids that isn't id.
+func firstOther(ids []controller.BrokerID, id controller.BrokerID) controller.BrokerID {
+	for _, o := range ids {
+		if o != id {
+			return o
+		}
+	}
+	return controller.NoLeader
+}
 
 // Test 4: drop, delay, duplicate and reorder messages between brokers
 // (leaders and followers) while writers and consumers run, with a leader
@@ -51,15 +72,14 @@ func TestReplicationUnderBrokerLinkFaults(t *testing.T) {
 			case <-time.After(20 * time.Millisecond):
 			}
 			for p := int32(0); p < 2; p++ {
-				if msg, ok := checkISRHasCommitted(h.c, h.topic, p); !ok {
-					mu.Lock()
+				msg, ok := checkISRHasCommitted(h.c, h.topic, p)
+				mu.Lock()
+				if !ok {
 					problems = append(problems, msg)
-					mu.Unlock()
 				} else if msg == "" {
-					mu.Lock()
 					samples++
-					mu.Unlock()
 				}
+				mu.Unlock()
 			}
 		}
 	}()

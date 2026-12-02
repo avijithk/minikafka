@@ -8,7 +8,6 @@ import (
 	"minikafka/broker"
 	"minikafka/checker"
 	"minikafka/cluster"
-	"minikafka/controller"
 	"minikafka/storage"
 )
 
@@ -19,18 +18,8 @@ import (
 // once the controller is back. [Properties 1, 7, 10]
 func TestControllerDownThenFollowerDies(t *testing.T) {
 	h := newHarness(t, 1, 9)
-	st, err := h.c.Partition(h.topic, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leader := st.Leader
-	var follower controller.BrokerID
-	for _, id := range st.Replicas {
-		if id != leader {
-			follower = id
-			break
-		}
-	}
+	st := h.state(0)
+	leader, follower := st.Leader, firstOther(st.Replicas, st.Leader)
 
 	// Writes go straight to the leader so the test controls exactly which
 	// broker gets them and how long each one may wait.
