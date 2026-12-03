@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Plot MiniKafka benchmark results written by `bench -out` (or by
-scripts/bench-cluster.sh).
+scripts/bench-docker.sh).
 
     python3 scripts/plot_bench.py docs/bench-results/results.csv
-    python3 scripts/plot_bench.py results.csv --setup ghc --outdir docs/bench-results
+    python3 scripts/plot_bench.py results.csv --setup docker --outdir docs/bench-results
 
 Writes, for one setup (default: the most recent one in the CSV):
 

@@ -1,4 +1,4 @@
 # Data written by the cmd/ programs when run from a checkout
 data/
-# Binaries built by scripts/bench-cluster.sh
-bin/
+# Linux binaries and image context built by scripts/bench-docker.sh
+build/
