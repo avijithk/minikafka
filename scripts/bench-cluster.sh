@@ -33,7 +33,7 @@
 #   PRODUCERS    throughput producers     (default 6)
 #   RUNS         runs per benchmark       (default 5; the median is reported)
 #   DURATION     length of each run       (default 5s)
-#   OUT          CSV to append to         (default bench-results/results.csv)
+#   OUT          CSV to append to         (default docs/bench-results/results.csv)
 #   SETUP        label in the CSV         (default ghc, or local with LOCAL=1)
 #   BASE_PORT    first port to use        (default: random in 20000-39999)
 #   DATA         data directory on each host, on local disk, not AFS
@@ -52,7 +52,7 @@ PARTITIONS=${PARTITIONS:-6}
 PRODUCERS=${PRODUCERS:-6}
 RUNS=${RUNS:-5}
 DURATION=${DURATION:-5s}
-OUT=${OUT:-bench-results/results.csv}
+OUT=${OUT:-docs/bench-results/results.csv}
 BASE_PORT=${BASE_PORT:-$((20000 + RANDOM % 20000))}
 USER=${USER:-$(id -un)}
 DATA=${DATA:-/tmp/minikafka-bench-$USER}

@@ -2,8 +2,8 @@
 """Plot MiniKafka benchmark results written by `bench -out` (or by
 scripts/bench-cluster.sh).
 
-    python3 scripts/plot_bench.py bench-results/results.csv
-    python3 scripts/plot_bench.py results.csv --setup ghc --outdir bench-results
+    python3 scripts/plot_bench.py docs/bench-results/results.csv
+    python3 scripts/plot_bench.py results.csv --setup ghc --outdir docs/bench-results
 
 Writes, for one setup (default: the most recent one in the CSV):
 
