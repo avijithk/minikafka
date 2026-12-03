@@ -1,12 +1,12 @@
 # Test 10: random fault runs
 
-500 of 500 seeds passed (seeds 1–500), with 0 checker violations in every run.
+500 of 500 seeds passed (seeds 1–500), with 0 checker violations in every run, on the final code (rerun Dec 3).
 Each seed's result is in `test10-seeds.txt`.
 
 Run it with:
 
 ```
-MK_RUNS=500 MK_SEED_LOG=seeds.txt go test -run TestRandomFaultMix ./faulttest -timeout 2h
+MK_RUNS=500 MK_SEED_LOG="$PWD/seeds.txt" go test -run TestRandomFaultMix ./faulttest -timeout 2h
 ```
 
 Replay one seed with `MK_SEED=<seed> go test -run TestRandomFaultMix ./faulttest -v`. A seed fixes
@@ -51,7 +51,7 @@ The first 500-seed run failed on 4 seeds, all from one controller bug. If every 
 each partition kept only its last ISR member and had no leader. If the controller then restarted,
 those partitions never got a leader back. The controller only re-elected when a broker came back
 from being fenced, and fencing isn't saved to disk. It now checks for leaderless partitions on every
-heartbeat. `controller/leaderless_restart_test.go` reproduces the bug, and all 500 seeds above ran
+heartbeat. `TestLeaderlessPartitionRecoversAfterControllerRestart` in `controller/election_test.go` reproduces the bug, and all 500 seeds above ran
 on the fixed code.
 
 ## Checking that it catches bugs

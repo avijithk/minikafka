@@ -68,7 +68,7 @@ go test -race -run TestZombieLeader -v ./faulttest        # one test
 Test 10 runs many random fault mixes; each run's seed is printed so it can be replayed:
 
 ```
-MK_RUNS=500 MK_SEED_LOG=seeds.txt go test -run TestRandomFaultMix -timeout 2h ./faulttest
+MK_RUNS=500 MK_SEED_LOG="$PWD/seeds.txt" go test -run TestRandomFaultMix -timeout 2h ./faulttest
 MK_SEED=137 go test -run TestRandomFaultMix -v ./faulttest      # replay seed 137
 ```
 
