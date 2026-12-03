@@ -1,9 +1,4 @@
-// Package cluster runs a whole MiniKafka cluster (one controller and N
-// brokers) inside one process on a transport.SimNet, so tests in any
-// package can kill and restart nodes and cut the network.
-//
-// Node names on the SimNet are "controller", "b1", "b2", ... A killed
-// node's logs stay in Dir, so restarting it is exactly a crash and restart.
+// Package cluster runs a whole MiniKafka cluster (one controller and N brokers) inside one process on a transport.SimNet, so tests in any package can kill and restart nodes and cut the network.
 package cluster
 
 import (
@@ -25,10 +20,10 @@ const ControllerAddr = "controller"
 // BrokerAddr returns broker id's name on the SimNet.
 func BrokerAddr(id controller.BrokerID) string { return fmt.Sprintf("b%d", id) }
 
-// Options configures a test cluster. Zero values get fast test defaults.
+// Options configures a test cluster.
 type Options struct {
-	Brokers           int   // default 3
-	Seed              int64 // seed for SimNet faults
+	Brokers           int
+	Seed              int64
 	SessionTimeout    time.Duration
 	HeartbeatInterval time.Duration
 	LagTimeout        time.Duration
@@ -67,8 +62,7 @@ type Cluster struct {
 	brokers map[controller.BrokerID]*broker.Broker
 }
 
-// Start creates the controller and every broker, with all state under dir,
-// and waits until every broker has registered with the controller.
+// Start creates the controller and every broker, with all state under dir, and waits until every broker has registered with the controller.
 func Start(dir string, opts Options) (*Cluster, error) {
 	opts.setDefaults()
 	c := &Cluster{
@@ -190,8 +184,7 @@ func (c *Cluster) StartBroker(id controller.BrokerID) error {
 	return nil
 }
 
-// KillBroker crashes broker id: it vanishes from the network and loses
-// its memory. Its logs stay on disk.
+// KillBroker crashes broker id: it vanishes from the network and loses its memory.
 func (c *Cluster) KillBroker(id controller.BrokerID) {
 	c.Net.Kill(c.addr[id])
 	c.mu.Lock()
@@ -237,8 +230,7 @@ func (c *Cluster) Partition(topic string, partition int32) (controller.Partition
 	return parts[partition], nil
 }
 
-// WaitStable waits until every partition of topic has a leader and a full
-// ISR, and every replica has heard of the current leader epoch.
+// WaitStable waits until every partition of topic has a leader and a full ISR, and every replica has heard of the current leader epoch.
 func (c *Cluster) WaitStable(topic string, timeout time.Duration) error {
 	ok := WaitFor(timeout, func() bool {
 		ctl := c.Controller()

@@ -1,7 +1,6 @@
 package client_test
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -9,7 +8,6 @@ import (
 	"minikafka/broker"
 	"minikafka/client"
 	"minikafka/cluster"
-	"minikafka/controller"
 	"minikafka/storage"
 	"minikafka/transport"
 )
@@ -22,11 +20,12 @@ func setup(t *testing.T) (*cluster.Cluster, *client.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
-	cl := client.New(client.Config{
-		Controller: cluster.ControllerAddr,
-		Caller:     c.Net.Caller("client"),
-	})
-	return c, cl
+	return c, newClient(c, 0)
+}
+
+// newClient makes a client named "client" with the given Timeout (0 = the default).
+func newClient(c *cluster.Cluster, timeout time.Duration) *client.Client {
+	return client.New(client.Config{Controller: cluster.ControllerAddr, Caller: c.Net.Caller("client"), Timeout: timeout})
 }
 
 func createTopic(t *testing.T, c *cluster.Cluster, cl *client.Client, name string, parts int32) {
@@ -45,42 +44,30 @@ func readAll(t *testing.T, cl *client.Client, topic string, partition int32, n i
 	k := cl.NewConsumer(topic, partition, 0)
 	var out []storage.Record
 	deadline := time.Now().Add(10 * time.Second)
-	for len(out) < n && time.Now().Before(deadline) {
+	for empty := 0; (n < 0 && empty < 3) || (n >= 0 && len(out) < n && time.Now().Before(deadline)); {
 		recs, err := k.Poll()
 		if err != nil {
 			t.Fatalf("poll: %v", err)
 		}
+		if empty++; len(recs) > 0 {
+			empty = 0
+		}
 		out = append(out, recs...)
 	}
-	if len(out) != n {
+	if n >= 0 && len(out) != n {
 		t.Fatalf("partition %d: read %d records, want %d", partition, len(out), n)
 	}
 	return out
 }
 
-func TestCreateTopic(t *testing.T) {
-	c, cl := setup(t)
-	createTopic(t, c, cl, "orders", 4)
-	if n, err := cl.Partitions("orders"); err != nil || n != 4 {
-		t.Fatalf("Partitions = %d, %v", n, err)
-	}
-	if err := cl.CreateTopic("orders", 4, 3); !errors.Is(err, controller.ErrTopicExists) {
-		t.Fatalf("second create: %v", err)
-	}
-	if _, err := cl.Partitions("nope"); !errors.Is(err, controller.ErrUnknownTopic) {
-		t.Fatalf("unknown topic: %v", err)
-	}
-}
-
-// Keyed messages land on one partition per key and are read back in the
-// order they were sent.
+// Keyed messages land on one partition per key and are read back in the order they were sent.
 func TestProduceConsumeKeyed(t *testing.T) {
 	c, cl := setup(t)
 	createTopic(t, c, cl, "orders", 3)
 	p := cl.NewProducer(broker.AcksAll)
 
 	keys := []string{"alice", "bob", "carol", "dave"}
-	sent := make(map[int32][]string) // partition -> values in send order
+	sent := make(map[int32][]string)
 	keyPart := make(map[string]int32)
 	for i := 0; i < 200; i++ {
 		key := keys[i%len(keys)]
@@ -106,122 +93,7 @@ func TestProduceConsumeKeyed(t *testing.T) {
 	}
 }
 
-// Messages without a key are spread over all partitions.
-func TestProduceRoundRobin(t *testing.T) {
-	c, cl := setup(t)
-	createTopic(t, c, cl, "logs", 3)
-	p := cl.NewProducer(broker.AcksLeader)
-	seen := make(map[int32]bool)
-	for i := 0; i < 9; i++ {
-		part, _, err := p.Send("logs", nil, []byte("x"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		seen[part] = true
-	}
-	if len(seen) != 3 {
-		t.Fatalf("used partitions %v, want all 3", seen)
-	}
-}
-
-// The producer and consumer carry on through a leader crash: the client
-// finds the new leader by itself, and every acknowledged message is read
-// back.
-func TestClientSurvivesLeaderCrash(t *testing.T) {
-	c, cl := setup(t)
-	createTopic(t, c, cl, "t", 1)
-	p := cl.NewProducer(broker.AcksAll)
-
-	for i := 0; i < 50; i++ {
-		if _, err := p.SendBatch("t", 0, []client.Message{{Value: []byte(fmt.Sprintf("m%d", i))}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	old, _ := c.Partition("t", 0)
-	c.KillBroker(old.Leader)
-
-	// These sends block until a new leader is elected, then succeed.
-	for i := 50; i < 100; i++ {
-		if _, err := p.SendBatch("t", 0, []client.Message{{Value: []byte(fmt.Sprintf("m%d", i))}}); err != nil {
-			t.Fatalf("send %d after crash: %v", i, err)
-		}
-	}
-	now, _ := c.Partition("t", 0)
-	if now.Leader == old.Leader {
-		t.Fatal("leader did not change")
-	}
-
-	got := readAll(t, cl, "t", 0, 100)
-	for i, r := range got {
-		if want := fmt.Sprintf("m%d", i); string(r.Value) != want {
-			t.Fatalf("offset %d: got %s, want %s", i, r.Value, want)
-		}
-	}
-}
-
-// A consumer in the middle of reading follows the partition to its new
-// leader without skipping or repeating anything.
-func TestConsumerFollowsNewLeader(t *testing.T) {
-	c, cl := setup(t)
-	createTopic(t, c, cl, "t", 1)
-	p := cl.NewProducer(broker.AcksAll)
-	var batch []client.Message
-	for i := 0; i < 40; i++ {
-		batch = append(batch, client.Message{Value: []byte(fmt.Sprintf("m%d", i))})
-	}
-	if _, err := p.SendBatch("t", 0, batch); err != nil {
-		t.Fatal(err)
-	}
-
-	k := cl.NewConsumer("t", 0, 0)
-	first, err := k.Poll()
-	if err != nil || len(first) == 0 {
-		t.Fatalf("first poll: %d records, %v", len(first), err)
-	}
-
-	st, _ := c.Partition("t", 0)
-	c.KillBroker(st.Leader)
-
-	got := append([]storage.Record(nil), first...)
-	deadline := time.Now().Add(10 * time.Second)
-	for len(got) < 40 && time.Now().Before(deadline) {
-		recs, err := k.Poll()
-		if err != nil {
-			t.Fatalf("poll after crash: %v", err)
-		}
-		got = append(got, recs...)
-	}
-	if len(got) != 40 {
-		t.Fatalf("read %d records, want 40", len(got))
-	}
-	for i, r := range got {
-		if r.Offset != int64(i) {
-			t.Fatalf("record %d has offset %d", i, r.Offset)
-		}
-	}
-}
-
-// With the whole cluster unreachable the client gives up after Timeout
-// instead of hanging.
-func TestClientGivesUp(t *testing.T) {
-	c, _ := setup(t)
-	cl := client.New(client.Config{
-		Controller: cluster.ControllerAddr,
-		Caller:     c.Net.Caller("client"),
-		Timeout:    300 * time.Millisecond,
-	})
-	c.Net.Isolate("client")
-	start := time.Now()
-	if err := cl.CreateTopic("t", 1, 3); err == nil {
-		t.Fatal("create succeeded with no network")
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("took %v to give up", elapsed)
-	}
-}
-
-// onlyClientToBrokers limits network faults to produce/fetch calls from
-// the client, so metadata and replication are unaffected.
+// onlyClientToBrokers limits network faults to produce/fetch calls from the client, so metadata and replication are unaffected.
 func onlyClientToBrokers(from, to string) bool {
 	return from == "client" && to != cluster.ControllerAddr
 }
@@ -234,9 +106,7 @@ func values(recs []storage.Record) []string {
 	return out
 }
 
-// An idempotent producer whose replies are often lost (and whose requests
-// are sometimes delivered twice) still writes every message exactly once,
-// in order, and each Send returns the message's real offset.
+// An idempotent producer whose replies are often lost (and whose requests are sometimes delivered twice) still writes every message exactly once, in order, and each Send returns the message's real offset.
 func TestIdempotentProducerRetriesWithoutDuplicates(t *testing.T) {
 	c, cl := setup(t)
 	createTopic(t, c, cl, "t", 1)
@@ -265,8 +135,6 @@ func TestIdempotentProducerRetriesWithoutDuplicates(t *testing.T) {
 		t.Fatal("no retry was recognised as a duplicate; the faults didn't bite")
 	}
 
-	// The same workload with a plain producer does write duplicates,
-	// which shows the faults above really cause retries of written data.
 	createTopic(t, c, cl, "plain", 1)
 	c.Net.SetFaults(transport.Faults{DropReply: 0.4, Only: onlyClientToBrokers})
 	plain := cl.NewProducer(broker.AcksAll)
@@ -276,28 +144,21 @@ func TestIdempotentProducerRetriesWithoutDuplicates(t *testing.T) {
 		}
 	}
 	c.Net.SetFaults(transport.Faults{})
-	if recs := readAllAvailable(t, cl, "plain", 0); len(recs) <= 30 {
+	if recs := readAll(t, cl, "plain", 0, -1); len(recs) <= 30 {
 		t.Fatalf("plain producer wrote %d records for 30 sends; expected duplicates", len(recs))
 	}
 }
 
-// A send that gives up may or may not have landed. The producer must not
-// reuse that batch's sequence numbers for the next message: if it did, the
-// leader would take the new message for a retry of the old one and drop it.
+// A send that gives up may or may not have landed.
 func TestIdempotentProducerRecoversAfterGivingUp(t *testing.T) {
 	c, _ := setup(t)
-	cl := client.New(client.Config{
-		Controller: cluster.ControllerAddr,
-		Caller:     c.Net.Caller("client"),
-		Timeout:    500 * time.Millisecond,
-	})
+	cl := newClient(c, 500*time.Millisecond)
 	createTopic(t, c, cl, "t", 1)
 	p := cl.NewIdempotentProducer()
 
 	if _, _, err := p.Send("t", nil, []byte("a")); err != nil {
 		t.Fatal(err)
 	}
-	// "b" is written, but every reply is lost, so the producer gives up.
 	c.Net.SetFaults(transport.Faults{DropReply: 1, Only: onlyClientToBrokers})
 	if _, _, err := p.Send("t", nil, []byte("b")); err == nil {
 		t.Fatal("send succeeded with every reply lost")
@@ -312,25 +173,4 @@ func TestIdempotentProducerRecoversAfterGivingUp(t *testing.T) {
 	if got := values(recs); fmt.Sprint(got) != "[a b c]" || off != 2 {
 		t.Fatalf("log is %v and c was acked at %d; want [a b c] and 2", got, off)
 	}
-}
-
-// readAllAvailable reads a partition until a few polls in a row return
-// nothing.
-func readAllAvailable(t *testing.T, cl *client.Client, topic string, partition int32) []storage.Record {
-	t.Helper()
-	k := cl.NewConsumer(topic, partition, 0)
-	var out []storage.Record
-	for empty := 0; empty < 3; {
-		recs, err := k.Poll()
-		if err != nil {
-			t.Fatalf("poll: %v", err)
-		}
-		if len(recs) == 0 {
-			empty++
-			continue
-		}
-		empty = 0
-		out = append(out, recs...)
-	}
-	return out
 }

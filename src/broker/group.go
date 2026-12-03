@@ -3,6 +3,7 @@ package broker
 import (
 	"encoding/json"
 	"hash/fnv"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -10,49 +11,10 @@ import (
 	"minikafka/storage"
 )
 
-// Consumer groups.
-//
-// Every group has a coordinator: the broker that leads partition
-// GroupPartition(group) of the internal OffsetsTopic. The coordinator
-// tracks the group's members, runs rebalances, and stores committed
-// offsets. Everything that must survive (each generation number, every
-// offset commit) is written to that partition with Acks=All before the
-// coordinator acts on it, so when the partition's leader changes, the new
-// leader rebuilds the group by replaying its log. Membership is not
-// stored: after a coordinator change every member gets ErrUnknownMember
-// and rejoins, which starts a new generation.
-//
-// Protocol (all requests are safe to retry):
-//
-//   - JoinGroup(member, topics): a member announces itself and what it
-//     subscribes to. Member IDs are chosen by the client, so a retried
-//     join is harmless. A new member, a changed subscription, a member
-//     leaving, or a member whose session expires starts a rebalance.
-//   - SyncGroup(member): polled until the rebalance completes; returns the
-//     new generation and the member's partitions. A rebalance completes
-//     once every member has joined (or synced) again, or after the
-//     longest session timeout, when members that didn't come back are
-//     dropped. The new generation is written to the log before anyone
-//     sees it.
-//   - Heartbeat(member, generation): keeps the session alive. It returns
-//     ErrRebalanceInProgress or ErrIllegalGeneration when the member must
-//     rejoin.
-//   - CommitOffsets(member, generation, offsets): accepted only from a
-//     current member of the current generation, and only for partitions
-//     it owns in that generation (property 8). Old generations are
-//     rejected, so a member that was replaced can't move the offset.
-//   - FetchOffsets(partitions): the committed offsets (-1 = none).
-//   - LeaveGroup(member): leave now instead of waiting for expiry.
-//
-// In each generation every partition of the subscribed topics belongs to
-// exactly one member, because the coordinator computes the whole
-// assignment at once.
-
 // OffsetsTopic is the internal topic that stores consumer-group state.
 const OffsetsTopic = "__consumer_offsets"
 
-// GroupPartition returns which partition of OffsetsTopic (with n
-// partitions) holds group's state. Its leader is the group's coordinator.
+// GroupPartition returns which partition of OffsetsTopic (with n partitions) holds group's state.
 func GroupPartition(group string, n int32) int32 {
 	h := fnv.New32a()
 	h.Write([]byte(group))
@@ -67,10 +29,9 @@ type TopicPartition struct {
 
 // JoinGroupRequest adds (or re-adds) a member to a group.
 type JoinGroupRequest struct {
-	Group          string
-	CoordPartition int32 // GroupPartition(Group, n), computed by the client
-	MemberID       string
-	// Topics maps each subscribed topic to its number of partitions.
+	Group            string
+	CoordPartition   int32
+	MemberID         string
 	Topics           map[string]int32
 	SessionTimeoutMs int32
 }
@@ -79,8 +40,7 @@ type JoinGroupReply struct {
 	Err ErrCode
 }
 
-// SyncGroupRequest asks for the member's assignment once the group is
-// stable.
+// SyncGroupRequest asks for the member's assignment once the group is stable.
 type SyncGroupRequest struct {
 	Group          string
 	CoordPartition int32
@@ -104,8 +64,7 @@ type GroupHeartbeatReply struct {
 	Err ErrCode
 }
 
-// OffsetCommit is one partition's committed offset: the offset of the
-// next record to consume.
+// OffsetCommit is one partition's committed offset: the offset of the next record to consume.
 type OffsetCommit struct {
 	Topic     string
 	Partition int32
@@ -130,8 +89,7 @@ type FetchOffsetsRequest struct {
 	Partitions     []TopicPartition
 }
 
-// FetchOffsetsReply has one offset per requested partition, -1 if the
-// group never committed one.
+// FetchOffsetsReply has one offset per requested partition, -1 if the group never committed one.
 type FetchOffsetsReply struct {
 	Offsets []int64
 	Err     ErrCode
@@ -147,16 +105,12 @@ type LeaveGroupReply struct {
 	Err ErrCode
 }
 
-// ---------------------------------------------------------------------
-// Coordinator state
-// ---------------------------------------------------------------------
-
 type groupState int
 
 const (
-	groupStable      groupState = iota
-	groupRebalancing            // waiting for members to (re)join
-	groupPersisting             // writing the next generation to the log
+	groupStable groupState = iota
+	groupRebalancing
+	groupPersisting
 )
 
 type member struct {
@@ -164,17 +118,17 @@ type member struct {
 	topics   map[string]int32
 	session  time.Duration
 	lastSeen time.Time
-	joined   bool // has joined (or synced) during the current rebalance
+	joined   bool
 }
 
 type group struct {
 	generation int32
 	state      groupState
 	members    map[string]*member
-	assignment map[string][]TopicPartition // for generation
+	assignment map[string][]TopicPartition
 	offsets    map[TopicPartition]int64
-	deadline   time.Time // when a rebalance stops waiting for members
-	again      bool      // a rebalance was requested while persisting
+	deadline   time.Time
+	again      bool
 }
 
 func newGroup() *group {
@@ -185,15 +139,13 @@ func newGroup() *group {
 	}
 }
 
-// coordPartition is the coordinator's state for one OffsetsTopic
-// partition, valid for one leader epoch.
+// coordPartition is the coordinator's state for one OffsetsTopic partition, valid for one leader epoch.
 type coordPartition struct {
 	epoch  int32
 	groups map[string]*group
 }
 
-// coordinator serves the groups whose offsets partitions this broker
-// leads. Lock order: coordinator.mu, then replica.mu.
+// coordinator serves the groups whose offsets partitions this broker leads.
 type coordinator struct {
 	b     *Broker
 	mu    sync.Mutex
@@ -204,16 +156,14 @@ func newCoordinator(b *Broker) *coordinator {
 	return &coordinator{b: b, parts: make(map[int32]*coordPartition)}
 }
 
-// groupRecord is what the coordinator writes to its partition. The record
-// key is the group name.
+// groupRecord is what the coordinator writes to its partition.
 type groupRecord struct {
-	Type       string         `json:"t"` // "gen" or "commit"
+	Type       string         `json:"t"`
 	Generation int32          `json:"gen,omitempty"`
 	Offsets    []OffsetCommit `json:"off,omitempty"`
 }
 
-// partitionLocked returns the state for offsets partition p, loading it
-// from the log if this broker has just become its leader.
+// partitionLocked returns the state for offsets partition p, loading it from the log if this broker has just become its leader.
 func (c *coordinator) partitionLocked(p int32) (*coordPartition, *replica, ErrCode) {
 	r := c.b.replicaFor(OffsetsTopic, p)
 	if r == nil {
@@ -229,8 +179,6 @@ func (c *coordinator) partitionLocked(p int32) (*coordPartition, *replica, ErrCo
 	if cp := c.parts[p]; cp != nil && cp.epoch == epoch {
 		return cp, r, OK
 	}
-	// New leadership: rebuild every group in this partition from the log.
-	// As leader, everything in our log stays (followers truncate to us).
 	cp := &coordPartition{epoch: epoch, groups: make(map[string]*group)}
 	end := r.log.LogEndOffset()
 	for off := int64(0); off < end; {
@@ -271,8 +219,7 @@ func (c *coordinator) partitionLocked(p int32) (*coordPartition, *replica, ErrCo
 	return cp, r, OK
 }
 
-// appendLocked writes one group record as leader in the given epoch and
-// returns its offset.
+// appendLocked writes one group record as leader in the given epoch and returns its offset.
 func (c *coordinator) appendLocked(r *replica, epoch int32, groupName string, gr groupRecord) (int64, ErrCode) {
 	value, err := json.Marshal(gr)
 	if err != nil {
@@ -304,8 +251,7 @@ func (c *coordinator) awaitCommit(r *replica, epoch int32, offset int64) ErrCode
 	return code
 }
 
-// trigger starts a rebalance (or queues one if a generation is being
-// written).
+// trigger starts a rebalance (or queues one if a generation is being written).
 func (g *group) trigger(now time.Time) {
 	switch g.state {
 	case groupStable:
@@ -333,8 +279,7 @@ func (g *group) expire(now time.Time) {
 	}
 }
 
-// ready reports whether a rebalance can complete now, dropping members
-// that didn't rejoin in time.
+// ready reports whether a rebalance can complete now, dropping members that didn't rejoin in time.
 func (g *group) ready(now time.Time) bool {
 	if g.state != groupRebalancing {
 		return false
@@ -357,9 +302,7 @@ func (g *group) ready(now time.Time) bool {
 	return true
 }
 
-// assign spreads every partition of the subscribed topics over the
-// members subscribed to its topic, round-robin in a fixed order, so each
-// partition gets exactly one owner.
+// assign spreads every partition of the subscribed topics over the members subscribed to its topic, round-robin in a fixed order, so each partition gets exactly one owner.
 func assign(members map[string]*member) map[string][]TopicPartition {
 	ids := make([]string, 0, len(members))
 	counts := make(map[string]int32)
@@ -399,11 +342,7 @@ func assign(members map[string]*member) map[string][]TopicPartition {
 	return out
 }
 
-// lockGroup locks c.mu and finds the group (creating it if create is
-// set; g is nil otherwise when unknown). It runs touch on the group, then
-// expires members and completes a pending rebalance, writing the new
-// generation to the log (c.mu is released while waiting for that write to
-// commit). On OK it returns with c.mu held; otherwise c.mu is released.
+// lockGroup locks c.mu and finds the group (creating it if create is set; g is nil otherwise when unknown).
 func (c *coordinator) lockGroup(p int32, name string, create bool, touch func(g *group, now time.Time)) (*coordPartition, *replica, *group, ErrCode) {
 	c.mu.Lock()
 	for attempt := 0; ; attempt++ {
@@ -429,8 +368,6 @@ func (c *coordinator) lockGroup(p int32, name string, create bool, touch func(g 
 			return cp, r, g, OK
 		}
 
-		// Complete the rebalance: decide the next generation, make it
-		// durable, then publish it.
 		gen := g.generation + 1
 		asg := assign(g.members)
 		g.state = groupPersisting
@@ -441,8 +378,6 @@ func (c *coordinator) lockGroup(p int32, name string, create bool, touch func(g 
 			code = c.awaitCommit(r, cp.epoch, off)
 			c.mu.Lock()
 		}
-		// The partition may have been reloaded meanwhile; only touch g if
-		// it is still the live group.
 		if c.parts[p] == cp && cp.groups[name] == g && g.state == groupPersisting {
 			if code == OK {
 				g.generation, g.assignment, g.state = gen, asg, groupStable
@@ -453,16 +388,11 @@ func (c *coordinator) lockGroup(p int32, name string, create bool, touch func(g 
 					g.trigger(time.Now())
 				}
 			} else {
-				g.state = groupRebalancing // retried by the next request
+				g.state = groupRebalancing
 			}
 		}
-		// Loop once more to re-check the partition and return the group.
 	}
 }
-
-// ---------------------------------------------------------------------
-// Request handlers
-// ---------------------------------------------------------------------
 
 func (c *coordinator) JoinGroup(req JoinGroupRequest) JoinGroupReply {
 	if req.Group == "" || req.MemberID == "" || len(req.Topics) == 0 {
@@ -474,12 +404,12 @@ func (c *coordinator) JoinGroup(req JoinGroupRequest) JoinGroupReply {
 	}
 	_, _, _, code := c.lockGroup(req.CoordPartition, req.Group, true, func(g *group, now time.Time) {
 		m := g.members[req.MemberID]
-		if m == nil || !sameTopics(m.topics, req.Topics) {
-			m = &member{id: req.MemberID, topics: copyTopics(req.Topics), session: session}
+		if m == nil || !maps.Equal(m.topics, req.Topics) {
+			m = &member{id: req.MemberID, topics: maps.Clone(req.Topics), session: session}
 			g.members[req.MemberID] = m
 			g.trigger(now)
 		} else if g.state == groupStable && !inAssignment(g, req.MemberID) {
-			g.trigger(now) // known but left out of the last generation
+			g.trigger(now)
 		}
 		m.session, m.lastSeen, m.joined = session, now, true
 	})
@@ -493,8 +423,6 @@ func (c *coordinator) JoinGroup(req JoinGroupRequest) JoinGroupReply {
 func (c *coordinator) SyncGroup(req SyncGroupRequest) SyncGroupReply {
 	_, _, g, code := c.lockGroup(req.CoordPartition, req.Group, false, func(g *group, now time.Time) {
 		if m := g.members[req.MemberID]; m != nil {
-			// Waiting for the assignment counts as having rejoined: the
-			// member's subscription is already known.
 			m.lastSeen, m.joined = now, true
 		}
 	})
@@ -515,11 +443,7 @@ func (c *coordinator) SyncGroup(req SyncGroupRequest) SyncGroupReply {
 }
 
 func (c *coordinator) Heartbeat(req GroupHeartbeatRequest) GroupHeartbeatReply {
-	_, _, g, code := c.lockGroup(req.CoordPartition, req.Group, false, func(g *group, now time.Time) {
-		if m := g.members[req.MemberID]; m != nil {
-			m.lastSeen = now
-		}
-	})
+	_, _, g, code := c.lockGroup(req.CoordPartition, req.Group, false, seen(req.MemberID))
 	if code != OK {
 		return GroupHeartbeatReply{Err: code}
 	}
@@ -531,18 +455,12 @@ func (c *coordinator) CommitOffsets(req CommitOffsetsRequest) CommitOffsetsReply
 	if len(req.Offsets) == 0 {
 		return CommitOffsetsReply{}
 	}
-	cp, r, g, code := c.lockGroup(req.CoordPartition, req.Group, false, func(g *group, now time.Time) {
-		if m := g.members[req.MemberID]; m != nil {
-			m.lastSeen = now
-		}
-	})
+	cp, r, g, code := c.lockGroup(req.CoordPartition, req.Group, false, seen(req.MemberID))
 	if code != OK {
 		return CommitOffsetsReply{Err: code}
 	}
 	code = checkMember(g, req.MemberID, req.Generation)
 	if code == ErrRebalanceInProgress {
-		// The generation hasn't changed yet, so the member still owns its
-		// partitions: let it commit what it has processed.
 		code = OK
 	}
 	if code != OK {
@@ -603,8 +521,16 @@ func (c *coordinator) LeaveGroup(req LeaveGroupRequest) LeaveGroupReply {
 	return LeaveGroupReply{}
 }
 
-// checkMember says whether a request from member in generation is
-// current.
+// seen returns a lockGroup touch function that renews a member's session.
+func seen(id string) func(*group, time.Time) {
+	return func(g *group, now time.Time) {
+		if m := g.members[id]; m != nil {
+			m.lastSeen = now
+		}
+	}
+}
+
+// checkMember says whether a request from member in generation is current.
 func checkMember(g *group, id string, generation int32) ErrCode {
 	if g == nil || g.members[id] == nil {
 		return ErrUnknownMember
@@ -621,24 +547,4 @@ func checkMember(g *group, id string, generation int32) ErrCode {
 func inAssignment(g *group, id string) bool {
 	_, ok := g.assignment[id]
 	return ok
-}
-
-func sameTopics(a, b map[string]int32) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for t, n := range a {
-		if m, ok := b[t]; !ok || m != n {
-			return false
-		}
-	}
-	return true
-}
-
-func copyTopics(m map[string]int32) map[string]int32 {
-	out := make(map[string]int32, len(m))
-	for t, n := range m {
-		out[t] = n
-	}
-	return out
 }

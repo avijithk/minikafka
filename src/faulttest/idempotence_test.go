@@ -10,20 +10,7 @@ import (
 	"minikafka/transport"
 )
 
-// Test 5: drop producer acks so producers retry, including during a
-// failover. Idempotent writers' retries of writes that already landed must
-// succeed with the original offset, and nothing may be written twice.
-// [Properties 3, 5]
-//
-// Replies from brokers to the client are lost often and requests are
-// sometimes delivered twice, so many writes land but look failed to the
-// producer, which retries them. Meanwhile leaders are killed, so some
-// retries go to a new leader that must recognise the batch from its log.
-// The checker then requires:
-//   - every acked write is in the final log at its acked offset (so a
-//     recognised retry returned the original offset, not a new one);
-//   - no value appears twice (ExactlyOnce);
-//   - each writer's messages, acked or not, appear in send order.
+// Test 5: drop producer acks so producers retry, including during a failover.
 func TestIdempotentRetriesThroughFailover(t *testing.T) {
 	h := newHarness(t, 2, 5)
 	h.hist.ExactlyOnce = true
@@ -58,7 +45,7 @@ func TestIdempotentRetriesThroughFailover(t *testing.T) {
 		}) {
 			t.Fatalf("round %d: no new leader after killing %d", round, leader)
 		}
-		time.Sleep(300 * time.Millisecond) // keep writing (and retrying) on the new leader
+		time.Sleep(300 * time.Millisecond)
 		if err := h.c.StartBroker(leader); err != nil {
 			t.Fatal(err)
 		}

@@ -14,58 +14,37 @@ import (
 const LogFileName = "00000000000000000000.log"
 
 var (
-	// ErrOffsetOutOfRange is returned when reading at an offset that is
-	// negative or beyond the log end offset.
 	ErrOffsetOutOfRange = errors.New("storage: offset out of range")
-	// ErrNonContiguous is returned when replicated records do not start at
-	// the log end offset or skip offsets.
-	ErrNonContiguous = errors.New("storage: records are not contiguous with the log")
-	// ErrEpochRegression is returned when an append would put a record with
-	// a smaller leader epoch after one with a larger epoch.
-	ErrEpochRegression = errors.New("storage: leader epoch went backwards")
-	// ErrClosed is returned by operations on a closed log.
-	ErrClosed = errors.New("storage: log is closed")
+	ErrNonContiguous    = errors.New("storage: records are not contiguous with the log")
+	ErrEpochRegression  = errors.New("storage: leader epoch went backwards")
+	ErrClosed           = errors.New("storage: log is closed")
 )
 
 // Options configures a Log.
 type Options struct {
-	// NoSync disables the fsync after every append. Acknowledged writes are
-	// then NOT crash-safe. Only for the fsync on/off benchmark.
 	NoSync bool
 }
 
-// epochStart records the first offset written in a leader epoch. Entries are
-// strictly increasing in both fields.
+// epochStart records the first offset written in a leader epoch.
 type epochStart struct {
 	epoch  int32
 	offset int64
 }
 
 // Log is a crash-safe, append-only partition log stored in one file.
-//
-// Invariants (checked on every append and re-established on recovery):
-//   - offsets are 0, 1, 2, ... with no gaps
-//   - leader epochs never decrease along the log
-//   - every record before LogEndOffset() has been written with a valid
-//     checksum; if Options.NoSync is false it has also been fsynced
-//
-// Log is safe for concurrent use. Reads can run in parallel with each other;
-// appends and truncations are serialized.
 type Log struct {
 	dir  string
 	opts Options
 
 	mu        sync.RWMutex
 	f         *os.File
-	positions []int64 // positions[i] = file position of record with offset i
-	size      int64   // bytes of valid data in the file
+	positions []int64
+	size      int64
 	epochs    []epochStart
 	closed    bool
 }
 
-// Open opens (creating if needed) the log in dir and runs crash recovery:
-// the file is scanned from the start and cut at the first record that is
-// torn, corrupt, out of order, or has a decreasing epoch.
+// Open opens (creating if needed) the log in dir and runs crash recovery: the file is scanned from the start and cut at the first record that is torn, corrupt, out of order, or has a decreasing epoch.
 func Open(dir string, opts Options) (*Log, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("storage: create dir: %w", err)
@@ -79,7 +58,6 @@ func Open(dir string, opts Options) (*Log, error) {
 		return nil, fmt.Errorf("storage: open: %w", err)
 	}
 	if created {
-		// Make the new file's directory entry durable.
 		if err := syncDir(dir); err != nil {
 			f.Close()
 			return nil, err
@@ -94,8 +72,7 @@ func Open(dir string, opts Options) (*Log, error) {
 	return l, nil
 }
 
-// recover scans the file, rebuilds the in-memory index, and truncates any
-// invalid tail left by a crash mid-write.
+// recover scans the file, rebuilds the in-memory index, and truncates any invalid tail left by a crash mid-write.
 func (l *Log) recover() error {
 	info, err := l.f.Stat()
 	if err != nil {
@@ -112,7 +89,7 @@ func (l *Log) recover() error {
 	for {
 		hdr, err := rd.Peek(lenFieldSize)
 		if err != nil {
-			break // EOF or a torn length field
+			break
 		}
 		n := int(uint32(hdr[0])<<24 | uint32(hdr[1])<<16 | uint32(hdr[2])<<8 | uint32(hdr[3]))
 		if n < crcFieldSize+fixedBodySize || n > crcFieldSize+MaxRecordSize {
@@ -124,7 +101,7 @@ func (l *Log) recover() error {
 		}
 		frame = frame[:total]
 		if _, err := io.ReadFull(rd, frame); err != nil {
-			break // torn record at the end of the file
+			break
 		}
 		rec, _, err := decodeFrame(frame)
 		if err != nil {
@@ -142,8 +119,6 @@ func (l *Log) recover() error {
 
 	l.size = pos
 	if pos != fileSize {
-		// Drop the invalid tail so the next append starts at a clean
-		// boundary, and make the truncation itself durable.
 		if err := l.f.Truncate(pos); err != nil {
 			return fmt.Errorf("storage: truncate torn tail: %w", err)
 		}
@@ -169,16 +144,14 @@ func (l *Log) lastEpochLocked() (int32, bool) {
 	return l.epochs[len(l.epochs)-1].epoch, true
 }
 
-// LogEndOffset returns the offset the next appended record will get
-// (one past the last record in the log).
+// LogEndOffset returns the offset the next appended record will get (one past the last record in the log).
 func (l *Log) LogEndOffset() int64 {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return int64(len(l.positions))
 }
 
-// LastEpoch returns the leader epoch of the last record, or -1 if the log
-// is empty.
+// LastEpoch returns the leader epoch of the last record, or -1 if the log is empty.
 func (l *Log) LastEpoch() int32 {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -188,10 +161,7 @@ func (l *Log) LastEpoch() int32 {
 	return -1
 }
 
-// EndOffsetForEpoch is used for epoch-based truncation. It finds the
-// largest leader epoch in the log that is <= epoch and returns it together
-// with the offset just past its last record. If the log has no such epoch
-// it returns (-1, 0).
+// EndOffsetForEpoch is used for epoch-based truncation.
 func (l *Log) EndOffsetForEpoch(epoch int32) (int32, int64) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -199,7 +169,6 @@ func (l *Log) EndOffsetForEpoch(epoch int32) (int32, int64) {
 		if l.epochs[i].epoch > epoch {
 			continue
 		}
-		// Epoch i ends where the next epoch starts, or at the log end.
 		end := int64(len(l.positions))
 		if i+1 < len(l.epochs) {
 			end = l.epochs[i+1].offset
@@ -209,8 +178,7 @@ func (l *Log) EndOffsetForEpoch(epoch int32) (int32, int64) {
 	return -1, 0
 }
 
-// LastEpochStart returns the first offset of the last epoch in the log, or
-// 0 if the log is empty.
+// LastEpochStart returns the first offset of the last epoch in the log, or 0 if the log is empty.
 func (l *Log) LastEpochStart() int64 {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -220,10 +188,7 @@ func (l *Log) LastEpochStart() int64 {
 	return l.epochs[len(l.epochs)-1].offset
 }
 
-// AppendAsLeader assigns the next offsets to recs, stamps them with epoch,
-// writes them, and (unless NoSync) fsyncs before returning. It returns the
-// offset of the first record. Key, Value, ProducerID and Sequence are taken
-// from recs; Offset and LeaderEpoch are overwritten.
+// AppendAsLeader assigns the next offsets to recs, stamps them with epoch, writes them, and (unless NoSync) fsyncs before returning.
 func (l *Log) AppendAsLeader(epoch int32, recs []Record) (int64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -246,9 +211,7 @@ func (l *Log) AppendAsLeader(epoch int32, recs []Record) (int64, error) {
 	return base, nil
 }
 
-// AppendReplicated writes records fetched from the leader. They must keep
-// their leader-assigned offsets and epochs, start exactly at LogEndOffset(),
-// be contiguous, and never decrease in epoch.
+// AppendReplicated writes records fetched from the leader.
 func (l *Log) AppendReplicated(recs []Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -270,9 +233,7 @@ func (l *Log) AppendReplicated(recs []Record) error {
 	return l.writeLocked(recs)
 }
 
-// writeLocked encodes recs into one buffer, writes it at the end of the
-// valid data, fsyncs, and only then updates the in-memory index. On any
-// error the file is cut back so memory and disk stay consistent.
+// writeLocked encodes recs into one buffer, writes it at the end of the valid data, fsyncs, and only then updates the in-memory index.
 func (l *Log) writeLocked(recs []Record) error {
 	if len(recs) == 0 {
 		return nil
@@ -289,13 +250,11 @@ func (l *Log) writeLocked(recs []Record) error {
 	}
 
 	if _, err := l.f.WriteAt(buf, l.size); err != nil {
-		l.f.Truncate(l.size) // best effort; recovery would also cut it
+		l.f.Truncate(l.size)
 		return fmt.Errorf("storage: write: %w", err)
 	}
 	if !l.opts.NoSync {
 		if err := l.f.Sync(); err != nil {
-			// After a failed fsync the page cache state is unknown, so we
-			// cannot trust anything we wrote. Cut it off.
 			l.f.Truncate(l.size)
 			return fmt.Errorf("storage: fsync: %w", err)
 		}
@@ -307,10 +266,7 @@ func (l *Log) writeLocked(recs []Record) error {
 	return nil
 }
 
-// Read returns up to maxRecords records starting at offset from, stopping
-// early once maxBytes of encoded data have been collected (at least one
-// record is always returned if available). Reading at LogEndOffset()
-// returns no records and no error.
+// Read returns up to maxRecords records starting at offset from, stopping early once maxBytes of encoded data have been collected (at least one record is always returned if available).
 func (l *Log) Read(from int64, maxRecords, maxBytes int) ([]Record, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -330,8 +286,6 @@ func (l *Log) Read(from int64, maxRecords, maxBytes int) ([]Record, error) {
 		last = end
 	}
 	startPos := l.positions[from]
-	// Find how many records fit in maxBytes (always at least one).
-	// stop is one past the last record included.
 	stop := from + 1
 	for stop < last && (maxBytes <= 0 || l.endPosLocked(stop)-startPos <= int64(maxBytes)) {
 		stop++
@@ -362,8 +316,7 @@ func (l *Log) endPosLocked(off int64) int64 {
 	return l.size
 }
 
-// TruncateTo removes every record with offset >= off and makes the removal
-// durable. Truncating at or past LogEndOffset() is a no-op.
+// TruncateTo removes every record with offset >= off and makes the removal durable.
 func (l *Log) TruncateTo(off int64) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -391,7 +344,7 @@ func (l *Log) TruncateTo(off int64) error {
 	return nil
 }
 
-// Sync fsyncs the log. Only needed when Options.NoSync is set.
+// Sync fsyncs the log.
 func (l *Log) Sync() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -401,7 +354,7 @@ func (l *Log) Sync() error {
 	return l.f.Sync()
 }
 
-// Close closes the log file. Further operations return ErrClosed.
+// Close closes the log file.
 func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -1,8 +1,4 @@
-// Command broker runs one MiniKafka broker over TCP. Every broker and the
-// controller must be given the same -brokers list.
-//
-//	go run ./cmd/broker -id 1 -dir data/b1 -controller localhost:9000 \
-//	    -brokers 1=localhost:9001,2=localhost:9002,3=localhost:9003
+// Command broker runs one MiniKafka broker over TCP.
 package main
 
 import (
@@ -60,7 +56,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// Listen on every interface at the port from our -brokers entry.
 	_, port, _ := strings.Cut(addr, ":")
 	ln, err := transport.ListenTCP(":"+port, broker.ServiceName, broker.NewService(b))
 	if err != nil {

@@ -1,31 +1,4 @@
-// Package checker records what clients did during a test (every send and
-// every read) and then checks the final partition logs against the
-// MiniKafka specification.
-//
-// The checks, for Sprint 1 (at-least-once producers):
-//
-//  1. Contiguous logs: every partition's log has offsets 0, 1, 2, ... with
-//     no gaps.
-//  2. No phantoms: every record in a log is a message some writer sent.
-//  3. Durability: every message acknowledged with AcksAll is in the final
-//     log, at exactly the offset it was acknowledged with.
-//  4. No uncommitted reads: every record a consumer saw during the run is
-//     still in the final log at the same offset. (A consumer seeing a
-//     record that later disappears means it read past the real HW.)
-//  5. Per-writer order: a writer that sends one message at a time to a
-//     partition gets increasing offsets for its acknowledged messages.
-//
-// Consumer groups add checks 8 and 9; see groups.go.
-//
-// Duplicates (the same message written twice because a reply was lost
-// and the client retried) are allowed for plain producers and only
-// counted. With History.ExactlyOnce set (idempotent producers) two more
-// checks run:
-//
-//  6. No duplicates: no value appears in the logs more than once.
-//  7. Idempotent order: every one of a writer's messages that is in a
-//     partition's log, acknowledged or not, is at a higher offset than
-//     the writer's earlier messages there.
+// Package checker records what clients did during a test (every send and every read) and then checks the final partition logs against the MiniKafka specification.
 package checker
 
 import (
@@ -40,12 +13,12 @@ import (
 // Send is one message a writer tried to send.
 type Send struct {
 	Writer    int
-	Seq       int // writer's sequence number: its sends happen in Seq order
+	Seq       int
 	Partition int32
-	Value     string // unique per send
+	Value     string
 	Acks      broker.Acks
-	Acked     bool  // the client reported success
-	Offset    int64 // offset it was acknowledged at (if Acked)
+	Acked     bool
+	Offset    int64
 }
 
 type read struct {
@@ -56,18 +29,13 @@ type read struct {
 
 // History collects sends and reads from many goroutines.
 type History struct {
-	// ExactlyOnce turns on the idempotent-producer checks (6 and 7). Set
-	// it before the run.
-	ExactlyOnce bool
-	// GroupDrained says consumer-group members ran until they had
-	// processed every record, so check 9b applies. Set it before Check.
+	ExactlyOnce  bool
 	GroupDrained bool
 
 	mu    sync.Mutex
 	sends []Send
 	reads []read
 
-	// Consumer-group events (groups.go), numbered by step.
 	step      int64
 	assigns   []assignEvent
 	processed []processEvent
@@ -92,9 +60,7 @@ func (h *History) RecordRead(p int32, recs []storage.Record) {
 
 // Report is the result of Check.
 type Report struct {
-	Sent, Acked, Reads, Duplicates int
-	// Consumer groups: records processed, and commits accepted, rejected
-	// and of unknown outcome.
+	Sent, Acked, Reads, Duplicates                      int
 	Processed, Commits, RejectedCommits, UnknownCommits int
 	Violations                                          []string
 }
@@ -115,8 +81,7 @@ func (r Report) String() string {
 	return s
 }
 
-// Check compares the history with the final logs (partition -> every
-// committed record, read after the test stopped).
+// Check compares the history with the final logs (partition -> every committed record, read after the test stopped).
 func (h *History) Check(final map[int32][]storage.Record) Report {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -125,7 +90,6 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 		rep.Violations = append(rep.Violations, fmt.Sprintf(format, args...))
 	}
 
-	// 1. Contiguous logs, and an index of where each value ended up.
 	sent := make(map[string]bool, len(h.sends))
 	for _, s := range h.sends {
 		sent[s.Value] = true
@@ -145,7 +109,6 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 			v := string(r.Value)
 			seen[v]++
 			where[v] = append(where[v], place{p, r.Offset})
-			// 2. No phantoms.
 			if !sent[v] {
 				bad("partition %d offset %d: %q was never sent", p, i, v)
 			}
@@ -154,14 +117,12 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 	for v, n := range seen {
 		if n > 1 {
 			rep.Duplicates += n - 1
-			// 6. No duplicates.
 			if h.ExactlyOnce {
 				bad("DUPLICATE: %q is in the logs %d times, at %v", v, n, where[v])
 			}
 		}
 	}
 
-	// valueAt returns the final value at (p, off), if there is one.
 	valueAt := func(p int32, off int64) (string, bool) {
 		recs := final[p]
 		if off < 0 || off >= int64(len(recs)) {
@@ -170,14 +131,13 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 		return string(recs[off].Value), true
 	}
 
-	// 3. Durability of AcksAll writes, at the acknowledged offset.
 	for _, s := range h.sends {
 		if !s.Acked {
 			continue
 		}
 		rep.Acked++
 		if s.Acks != broker.AcksAll {
-			continue // AcksLeader writes may be lost
+			continue
 		}
 		got, ok := valueAt(s.Partition, s.Offset)
 		if !ok {
@@ -189,7 +149,6 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 		}
 	}
 
-	// 4. No uncommitted reads.
 	for _, r := range h.reads {
 		got, ok := valueAt(r.partition, r.offset)
 		if !ok || got != r.value {
@@ -198,9 +157,6 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 		}
 	}
 
-	// 5. Per-writer order of acknowledged sends within a partition. Only
-	// AcksAll writes count: an AcksLeader write can be lost in a failover,
-	// and then the writer's next message reuses its offset.
 	type key struct {
 		writer    int
 		partition int32
@@ -222,8 +178,6 @@ func (h *History) Check(final map[int32][]storage.Record) Report {
 		}
 	}
 
-	// 7. Idempotent order: everything of a writer's that landed in a
-	// partition is in send order, including messages whose send failed.
 	if h.ExactlyOnce {
 		landed := make(map[key][]Send)
 		for _, s := range h.sends {

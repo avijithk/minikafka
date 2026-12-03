@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -13,16 +15,10 @@ import (
 
 // Config configures a Controller.
 type Config struct {
-	// Dir holds the controller's durable log.
-	Dir string
-	// Brokers is the fixed set of brokers and their addresses.
-	Brokers map[BrokerID]string
-	// SessionTimeout is how long a broker can go without a heartbeat
-	// before the controller fences it. Defaults to 6 seconds.
+	Dir            string
+	Brokers        map[BrokerID]string
 	SessionTimeout time.Duration
-	// Now returns the current time. Tests replace it with a fake clock.
-	// Defaults to time.Now.
-	Now func() time.Time
+	Now            func() time.Time
 }
 
 type brokerState struct {
@@ -31,8 +27,7 @@ type brokerState struct {
 	fenced        bool
 }
 
-// Controller holds and persists cluster metadata. It is safe for
-// concurrent use.
+// Controller holds and persists cluster metadata.
 type Controller struct {
 	cfg Config
 	log *storage.Log
@@ -40,26 +35,18 @@ type Controller struct {
 	mu      sync.Mutex
 	closed  bool
 	brokers map[BrokerID]*brokerState
-	topics  map[string][]PartitionState // indexed by partition number
-	version int64                       // number of changes applied
-	nextPID int64                       // next producer ID to hand out
+	topics  map[string][]PartitionState
+	version int64
+	nextPID int64
 }
 
-// change is one entry in the controller log: a set of partition states to
-// upsert. Creating a topic writes all its partitions in one change, so a
-// crash can never leave a half-created topic.
+// change is one entry in the controller log: a set of partition states to upsert.
 type change struct {
-	Partitions []PartitionState
-	// NextProducerID, when set, records that every producer ID below it
-	// has been handed out.
+	Partitions     []PartitionState
 	NextProducerID int64 `json:",omitempty"`
 }
 
 // Open starts a controller, replaying its log from Dir if one exists.
-//
-// Broker liveness is not persisted. After a restart every broker gets a
-// fresh session, so a broker is only fenced if it then misses heartbeats
-// for a full SessionTimeout.
 func Open(cfg Config) (*Controller, error) {
 	if len(cfg.Brokers) == 0 {
 		return nil, fmt.Errorf("controller: no brokers configured")
@@ -112,8 +99,7 @@ func (c *Controller) replay() error {
 	}
 }
 
-// commit durably writes ch and then applies it. If the write fails nothing
-// is applied, so the in-memory state never gets ahead of the disk.
+// commit durably writes ch and then applies it.
 func (c *Controller) commit(ch change) error {
 	data, err := json.Marshal(ch)
 	if err != nil {
@@ -138,7 +124,7 @@ func (c *Controller) apply(ch change) {
 		for int32(len(parts)) <= p.Partition {
 			parts = append(parts, PartitionState{})
 		}
-		parts[p.Partition] = p.clone()
+		parts[p.Partition] = p.Clone()
 		c.topics[p.Topic] = parts
 	}
 	c.version++
@@ -155,9 +141,7 @@ func (c *Controller) Close() error {
 	return c.log.Close()
 }
 
-// CreateTopic creates a topic and assigns its replicas round-robin over the
-// live brokers. Each partition starts with its first replica as leader,
-// leader epoch 0, and every replica in the ISR.
+// CreateTopic creates a topic and assigns its replicas round-robin over the live brokers.
 func (c *Controller) CreateTopic(req CreateTopicRequest) (CreateTopicResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -175,8 +159,6 @@ func (c *Controller) CreateTopic(req CreateTopicRequest) (CreateTopicResponse, e
 		return CreateTopicResponse{}, ErrNotEnoughBrokers
 	}
 
-	// Offset the starting broker by the number of existing topics so that
-	// partition 0 of every topic doesn't land on the same leader.
 	start := len(c.topics)
 	ch := change{Partitions: make([]PartitionState, req.Partitions)}
 	for p := int32(0); p < req.Partitions; p++ {
@@ -200,9 +182,7 @@ func (c *Controller) CreateTopic(req CreateTopicRequest) (CreateTopicResponse, e
 	return CreateTopicResponse{Partitions: clonePartitions(c.topics[req.Name])}, nil
 }
 
-// AllocateProducerID hands out a new producer ID for an idempotent
-// producer. IDs are never reused, even across controller restarts: the
-// counter is fsynced before the ID is returned.
+// AllocateProducerID hands out a new producer ID for an idempotent producer.
 func (c *Controller) AllocateProducerID() (int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -230,8 +210,7 @@ func (c *Controller) DescribeTopic(name string) ([]PartitionState, error) {
 	return clonePartitions(parts), nil
 }
 
-// Metadata returns the brokers and the partitions of the requested topics
-// (or all topics). Unknown topics are reported as ErrUnknownTopic.
+// Metadata returns the brokers and the partitions of the requested topics (or all topics).
 func (c *Controller) Metadata(req MetadataRequest) (MetadataResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -260,8 +239,7 @@ func (c *Controller) Metadata(req MetadataRequest) (MetadataResponse, error) {
 	return resp, nil
 }
 
-// Heartbeat renews a broker's session (unfencing it if it had been fenced)
-// and returns the state of every partition the broker hosts.
+// Heartbeat renews a broker's session (unfencing it if it had been fenced) and returns the state of every partition the broker hosts.
 func (c *Controller) Heartbeat(req HeartbeatRequest) (HeartbeatResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -273,18 +251,11 @@ func (c *Controller) Heartbeat(req HeartbeatRequest) (HeartbeatResponse, error) 
 		return HeartbeatResponse{}, ErrUnknownBroker
 	}
 
-	// A restarted broker first loses its ISR places and leaderships ...
 	if req.Starting {
 		if err := c.commitPartitions(c.brokerGoneLocked(req.BrokerID)); err != nil {
 			return HeartbeatResponse{}, err
 		}
 	}
-	// ... and then, like any live broker, takes over partitions that are
-	// waiting for it because it is their last ISR member. This runs on
-	// every heartbeat, not only when a broker comes back from being
-	// fenced: fencing isn't persisted, so after a controller restart a
-	// leaderless partition would otherwise wait forever. With nothing
-	// leaderless, it changes nothing and writes nothing.
 	if err := c.commitPartitions(c.brokerBackLocked(req.BrokerID)); err != nil {
 		return HeartbeatResponse{}, err
 	}
@@ -294,22 +265,15 @@ func (c *Controller) Heartbeat(req HeartbeatRequest) (HeartbeatResponse, error) 
 	resp := HeartbeatResponse{MetadataVersion: c.version}
 	for _, name := range c.sortedTopicsLocked() {
 		for _, p := range c.topics[name] {
-			if contains(p.Replicas, req.BrokerID) {
-				resp.Partitions = append(resp.Partitions, p.clone())
+			if slices.Contains(p.Replicas, req.BrokerID) {
+				resp.Partitions = append(resp.Partitions, p.Clone())
 			}
 		}
 	}
 	return resp, nil
 }
 
-// AlterISR is how a leader changes its partition's ISR. The change only
-// applies if the request comes from the current leader, in the current
-// leader epoch, based on the current partition epoch. The returned state is
-// the one the leader must use from now on.
-//
-// A retry of a request that already applied (same leader and epoch, and the
-// requested ISR is already the current ISR) succeeds without a new change,
-// so a lost response is harmless.
+// AlterISR is how a leader changes its partition's ISR.
 func (c *Controller) AlterISR(req AlterISRRequest) (PartitionState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -336,32 +300,31 @@ func (c *Controller) AlterISR(req AlterISRRequest) (PartitionState, error) {
 		return PartitionState{}, err
 	}
 	if sameSet(newISR, cur.ISR) {
-		return cur.clone(), nil // already applied (e.g. a retry)
+		return cur.Clone(), nil
 	}
 	if req.PartitionEpoch != cur.PartitionEpoch {
 		return PartitionState{}, ErrStalePartitionEpoch
 	}
 	for _, id := range newISR {
-		if !contains(cur.ISR, id) && c.brokers[id].fenced {
+		if !slices.Contains(cur.ISR, id) && c.brokers[id].fenced {
 			return PartitionState{}, ErrIneligibleReplica
 		}
 	}
 
-	next := cur.clone()
+	next := cur.Clone()
 	next.ISR = newISR
 	next.PartitionEpoch++
 	if err := c.commit(change{Partitions: []PartitionState{next}}); err != nil {
 		return PartitionState{}, err
 	}
-	return next.clone(), nil
+	return next.Clone(), nil
 }
 
-// normalizeISR checks that isr is a duplicate-free subset of the replicas
-// that contains the leader, and returns it in replica order.
+// normalizeISR checks that isr is a duplicate-free subset of the replicas that contains the leader, and returns it in replica order.
 func normalizeISR(isr []BrokerID, cur PartitionState) ([]BrokerID, error) {
 	seen := make(map[BrokerID]bool, len(isr))
 	for _, id := range isr {
-		if seen[id] || !contains(cur.Replicas, id) {
+		if seen[id] || !slices.Contains(cur.Replicas, id) {
 			return nil, ErrInvalidISR
 		}
 		seen[id] = true
@@ -378,10 +341,7 @@ func normalizeISR(isr []BrokerID, cur PartitionState) ([]BrokerID, error) {
 	return out, nil
 }
 
-// CheckSessions fences every broker whose session has expired, moves its
-// leaderships to other ISR members, and returns the newly fenced brokers in
-// ID order. Run calls it periodically; tests call it directly with a fake
-// clock.
+// CheckSessions fences every broker whose session has expired, moves its leaderships to other ISR members, and returns the newly fenced brokers in ID order.
 func (c *Controller) CheckSessions() []BrokerID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -395,10 +355,9 @@ func (c *Controller) CheckSessions() []BrokerID {
 		if b.fenced || now.Sub(b.lastHeartbeat) <= c.cfg.SessionTimeout {
 			continue
 		}
-		// Mark it fenced first so it can't be picked as a new leader.
 		b.fenced = true
 		if err := c.commitPartitions(c.brokerGoneLocked(id)); err != nil {
-			b.fenced = false // couldn't persist; try again next time
+			b.fenced = false
 			continue
 		}
 		fenced = append(fenced, id)
@@ -406,18 +365,15 @@ func (c *Controller) CheckSessions() []BrokerID {
 	return fenced
 }
 
-// brokerGoneLocked returns the new state of every partition that changes
-// because broker id is gone: it leaves the ISR (unless it is the last
-// member) and, if it was the leader, a new leader is picked from the
-// remaining live ISR members.
+// brokerGoneLocked returns the new state of every partition that changes because broker id is gone: it leaves the ISR (unless it is the last member) and, if it was the leader, a new leader is picked from the remaining live ISR members.
 func (c *Controller) brokerGoneLocked(id BrokerID) []PartitionState {
 	var changed []PartitionState
 	for _, name := range c.sortedTopicsLocked() {
 		for _, p := range c.topics[name] {
-			if !contains(p.ISR, id) {
+			if !slices.Contains(p.ISR, id) {
 				continue
 			}
-			next := p.clone()
+			next := p.Clone()
 			if len(next.ISR) > 1 {
 				next.ISR = without(next.ISR, id)
 			}
@@ -426,7 +382,7 @@ func (c *Controller) brokerGoneLocked(id BrokerID) []PartitionState {
 				next.LeaderEpoch++
 			}
 			if next.Leader == p.Leader && len(next.ISR) == len(p.ISR) {
-				continue // nothing changed (e.g. leaderless, last ISR member)
+				continue
 			}
 			next.PartitionEpoch++
 			changed = append(changed, next)
@@ -435,16 +391,15 @@ func (c *Controller) brokerGoneLocked(id BrokerID) []PartitionState {
 	return changed
 }
 
-// brokerBackLocked returns the new state of every leaderless partition
-// that broker id can now lead, because it is still in the ISR.
+// brokerBackLocked returns the new state of every leaderless partition that broker id can now lead, because it is still in the ISR.
 func (c *Controller) brokerBackLocked(id BrokerID) []PartitionState {
 	var changed []PartitionState
 	for _, name := range c.sortedTopicsLocked() {
 		for _, p := range c.topics[name] {
-			if p.Leader != NoLeader || !contains(p.ISR, id) {
+			if p.Leader != NoLeader || !slices.Contains(p.ISR, id) {
 				continue
 			}
-			next := p.clone()
+			next := p.Clone()
 			next.Leader = id
 			next.LeaderEpoch++
 			next.PartitionEpoch++
@@ -454,9 +409,7 @@ func (c *Controller) brokerBackLocked(id BrokerID) []PartitionState {
 	return changed
 }
 
-// pickLeaderLocked returns the first ISR member (ISRs are kept in replica
-// order, so the preferred replica wins ties) that is live and isn't
-// exclude, or NoLeader if there is none.
+// pickLeaderLocked returns the first ISR member (ISRs are kept in replica order, so the preferred replica wins ties) that is live and isn't exclude, or NoLeader if there is none.
 func (c *Controller) pickLeaderLocked(isr []BrokerID, exclude BrokerID) BrokerID {
 	for _, id := range isr {
 		if id != exclude && !c.brokers[id].fenced {
@@ -466,8 +419,7 @@ func (c *Controller) pickLeaderLocked(isr []BrokerID, exclude BrokerID) BrokerID
 	return NoLeader
 }
 
-// commitPartitions durably writes a batch of partition changes as one log
-// entry. An empty batch writes nothing.
+// commitPartitions durably writes a batch of partition changes as one log entry.
 func (c *Controller) commitPartitions(parts []PartitionState) error {
 	if len(parts) == 0 {
 		return nil
@@ -507,50 +459,31 @@ func (c *Controller) liveBrokersLocked() []BrokerID {
 	return out
 }
 
-func (c *Controller) sortedBrokerIDsLocked() []BrokerID {
-	ids := make([]BrokerID, 0, len(c.brokers))
-	for id := range c.brokers {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	return ids
-}
+func (c *Controller) sortedBrokerIDsLocked() []BrokerID { return sortedKeys(c.brokers) }
 
-func (c *Controller) sortedTopicsLocked() []string {
-	names := make([]string, 0, len(c.topics))
-	for name := range c.topics {
-		names = append(names, name)
+func (c *Controller) sortedTopicsLocked() []string { return sortedKeys(c.topics) }
+
+// sortedKeys returns a map's keys in increasing order.
+func sortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
-	sort.Strings(names)
-	return names
+	slices.Sort(keys)
+	return keys
 }
 
 func clonePartitions(parts []PartitionState) []PartitionState {
 	out := make([]PartitionState, len(parts))
 	for i, p := range parts {
-		out[i] = p.clone()
+		out[i] = p.Clone()
 	}
 	return out
-}
-
-func contains(ids []BrokerID, id BrokerID) bool {
-	for _, x := range ids {
-		if x == id {
-			return true
-		}
-	}
-	return false
 }
 
 // without returns a copy of ids with id removed.
 func without(ids []BrokerID, id BrokerID) []BrokerID {
-	out := make([]BrokerID, 0, len(ids))
-	for _, x := range ids {
-		if x != id {
-			out = append(out, x)
-		}
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(ids), func(x BrokerID) bool { return x == id })
 }
 
 func sameSet(a, b []BrokerID) bool {
@@ -558,7 +491,7 @@ func sameSet(a, b []BrokerID) bool {
 		return false
 	}
 	for _, x := range a {
-		if !contains(b, x) {
+		if !slices.Contains(b, x) {
 			return false
 		}
 	}

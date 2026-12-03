@@ -10,27 +10,6 @@ import (
 	"minikafka/storage"
 )
 
-// Consumer-group checks. Group members record what they were assigned,
-// every record they processed, and every commit they tried. Events are
-// numbered in the order they were recorded. A member takes a number
-// (BeginCommit) just before it sends a commit, after recording the
-// records the commit covers, and records the outcome afterwards.
-//
-//  8. Group assignment: in each generation every partition has at most
-//     one owner; every commit that wasn't rejected is for a partition the
-//     committer owned in that generation; and no commit from generation g
-//     is accepted if it started after someone was already given a newer
-//     generation (by then the coordinator had moved past g).
-//  9. At-least-once: when a commit of offset o for a partition began
-//     (and wasn't rejected), every record below o had already been
-//     processed by some member. With History.GroupDrained set, every
-//     record in the final log was processed at least once.
-//
-// Every processed record must also be in the final log, at that offset
-// (consumers only see committed records).
-//
-// The group checks assume one topic, like the rest of the History.
-
 type assignEvent struct {
 	seq        int64
 	member     string
@@ -50,13 +29,13 @@ type processEvent struct {
 type CommitOutcome int
 
 const (
-	CommitAccepted CommitOutcome = iota // the coordinator applied it
-	CommitRejected                      // the coordinator refused it
-	CommitUnknown                       // no answer (e.g. unreachable); it may have been applied
+	CommitAccepted CommitOutcome = iota
+	CommitRejected
+	CommitUnknown
 )
 
 type commitEvent struct {
-	start      int64 // from BeginCommit
+	start      int64
 	seq        int64
 	member     string
 	generation int32
@@ -83,8 +62,7 @@ func (h *History) RecordProcessed(member string, recs []client.ConsumerRecord) {
 	}
 }
 
-// BeginCommit returns the number to pass to RecordCommit. Call it right
-// before sending the commit.
+// BeginCommit returns the number to pass to RecordCommit.
 func (h *History) BeginCommit() int64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -92,8 +70,7 @@ func (h *History) BeginCommit() int64 {
 	return h.step
 }
 
-// RecordCommit records a commit attempt that began at start (from
-// BeginCommit) and how it ended.
+// RecordCommit records a commit attempt that began at start (from BeginCommit) and how it ended.
 func (h *History) RecordCommit(start int64, member string, generation int32, offsets []broker.OffsetCommit, outcome CommitOutcome) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -102,8 +79,7 @@ func (h *History) RecordCommit(start int64, member string, generation int32, off
 		append([]broker.OffsetCommit(nil), offsets...), outcome})
 }
 
-// Unprocessed returns how many records of final no group member has
-// processed yet. Tests use it to wait for the group to drain.
+// Unprocessed returns how many records of final no group member has processed yet.
 func (h *History) Unprocessed(final map[int32][]storage.Record) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -142,8 +118,6 @@ func (h *History) checkGroupsLocked(final map[int32][]storage.Record, rep *Repor
 		}
 	}
 
-	// firstNewer[g] = the earliest step at which an assignment of a
-	// generation above g had been recorded.
 	type genSeq struct {
 		gen int32
 		seq int64
@@ -164,7 +138,6 @@ func (h *History) checkGroupsLocked(final map[int32][]storage.Record, rep *Repor
 		return best
 	}
 
-	// 8a. One owner per partition per generation.
 	type genPart struct {
 		gen int32
 		tp  broker.TopicPartition
@@ -186,8 +159,7 @@ func (h *History) checkGroupsLocked(final map[int32][]storage.Record, rep *Repor
 		}
 	}
 
-	// Processed records must be real, committed records.
-	firstSeq := make(map[int32]map[int64]int64) // partition -> offset -> first processing
+	firstSeq := make(map[int32]map[int64]int64)
 	for _, e := range h.processed {
 		recs := final[e.partition]
 		if e.offset < 0 || e.offset >= int64(len(recs)) || string(recs[e.offset].Value) != e.value {
@@ -202,9 +174,6 @@ func (h *History) checkGroupsLocked(final map[int32][]storage.Record, rep *Repor
 		}
 	}
 
-	// 9a. Everything below a commit was processed before the commit.
-	// doneBy[p][k] = the step by which offsets 0..k-1 had all been
-	// processed (MaxInt64 if one never was).
 	doneBy := make(map[int32][]int64)
 	prefix := func(p int32, upTo int64) int64 {
 		d := doneBy[p]
@@ -213,7 +182,7 @@ func (h *History) checkGroupsLocked(final map[int32][]storage.Record, rep *Repor
 			doneBy[p] = d
 		}
 		for int64(len(d)) <= upTo {
-			k := int64(len(d)) - 1 // offsets 0..k-1 covered by d[k]
+			k := int64(len(d)) - 1
 			s, ok := firstSeq[p][k]
 			if !ok {
 				s = math.MaxInt64
@@ -224,19 +193,14 @@ func (h *History) checkGroupsLocked(final map[int32][]storage.Record, rep *Repor
 		return d[upTo]
 	}
 	for _, c := range h.commits {
-		// An unknown outcome may have been applied, so it gets every
-		// check except 8c: a correct coordinator would have refused a
-		// stale one, but it may also never have arrived.
 		if c.outcome == CommitRejected {
 			continue
 		}
-		// 8c. Not from a generation the group had already left.
 		if newer := firstNewer(c.generation); c.outcome == CommitAccepted && newer < c.start {
 			bad("STALE COMMIT: %s's commit from generation %d was accepted, but a newer generation was assigned before it began",
 				c.member, c.generation)
 		}
 		for _, o := range c.offsets {
-			// 8b. Only an owner may commit.
 			if !owns[genPart{c.generation, broker.TopicPartition{Topic: o.Topic, Partition: o.Partition}}][c.member] {
 				bad("GROUP COMMIT: %s committed %s/%d in generation %d without owning it",
 					c.member, o.Topic, o.Partition, c.generation)
@@ -260,7 +224,6 @@ func (h *History) checkGroupsLocked(final map[int32][]storage.Record, rep *Repor
 		}
 	}
 
-	// 9b. Once drained, everything was processed.
 	if h.GroupDrained {
 		var parts []int32
 		for p := range final {

@@ -7,17 +7,13 @@ import (
 	"minikafka/storage"
 )
 
-// Consumer reads one partition in order, starting at a given offset. It
-// only ever sees committed records. For consumer groups with stored
-// offsets, see GroupConsumer. A Consumer is not safe for concurrent use.
+// Consumer reads one partition in order, starting at a given offset.
 type Consumer struct {
 	c         *Client
 	topic     string
 	partition int32
 	offset    int64
 
-	// MaxWait is how long the leader may hold a Poll when there is nothing
-	// new to return. Default 100ms.
 	MaxWait time.Duration
 }
 
@@ -29,9 +25,7 @@ func (c *Client) NewConsumer(topic string, partition int32, offset int64) *Consu
 // Offset returns the offset the next Poll will read from.
 func (k *Consumer) Offset() int64 { return k.offset }
 
-// Poll returns the next committed records (possibly none, if nothing new
-// arrived within MaxWait) and moves the consumer past them. It retries
-// through leader changes until the client Timeout.
+// Poll returns the next committed records (possibly none, if nothing new arrived within MaxWait) and moves the consumer past them.
 func (k *Consumer) Poll() ([]storage.Record, error) {
 	req := broker.FetchRequest{
 		Topic:     k.topic,
@@ -58,9 +52,6 @@ func (k *Consumer) Poll() ([]storage.Record, error) {
 			recs = reply.Records
 			return false, nil
 		case broker.ErrNotLeader, broker.ErrUnknownPartition, broker.ErrOffsetOutOfRange:
-			// Wrong or stale leader. (Out of range shouldn't happen, since
-			// every committed record is on the new leader, but asking for
-			// fresh metadata and retrying is the safe reaction.)
 			k.c.forget(k.topic)
 			return true, reply.Err
 		default:

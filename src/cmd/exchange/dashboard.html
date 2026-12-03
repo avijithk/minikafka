@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniKafka Exchange</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0f1115; --surface-1: #171a21; --surface-2: #1e222b; --line: #2a2f3a;
+  --text-primary: #e9ebef; --text-secondary: #9aa1ad; --text-muted: #6b7280;
+  --series-1: #338ced; /* bids, orders/s */
+  --series-2: #e76624; /* asks */
+  --series-3: #00a888; /* trades/s */
+  --series-7: #9887ef; /* latency */
+  --good: #0aac23; --warn: #d28e05; --bad: #eb6263;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text-primary); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--surface-1); position: sticky; top: 0; z-index: 5; }
+header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; white-space: nowrap; }
+header h1 small { color: var(--text-secondary); font-weight: 400; margin-left: 6px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; padding: 16px 20px 24px; }
+section { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--text-secondary); margin: 0 0 10px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+h2 .hint { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text-muted); }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--text-secondary); }
+button { font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+button:hover { border-color: #4a5160; }
+button.danger:hover { border-color: var(--bad); color: var(--bad); }
+button.primary { background: var(--series-1); border-color: var(--series-1); color: #fff; }
+button:disabled { opacity: .4; cursor: default; }
+
+/* integrity bar */
+.integrity { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; justify-content: flex-end; }
+.check { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); white-space: nowrap; }
+.check .ic { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; color: #0f1115; }
+.check.ok .ic { background: var(--good); } .check.wait .ic { background: var(--warn); } .check.bad .ic { background: var(--bad); }
+.check.bad { border-color: var(--bad); }
+.verdict { font-weight: 700; padding: 6px 12px; border-radius: 8px; letter-spacing: .4px; white-space: nowrap; }
+.verdict.ok { background: rgba(10,172,35,.15); color: var(--good); border: 1px solid rgba(10,172,35,.4); }
+.verdict.wait { background: rgba(210,142,5,.15); color: var(--warn); border: 1px solid rgba(210,142,5,.4); }
+.verdict.bad { background: rgba(235,98,99,.15); color: var(--bad); border: 1px solid rgba(235,98,99,.5); }
+
+/* perf */
+.perf { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 1.7fr; gap: 12px; align-items: stretch; }
+.kpi { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
+.kpi .label { color: var(--text-secondary); font-size: 11px; }
+.kpi .value { font-size: 22px; white-space: nowrap; font-weight: 600; margin-top: 2px; }
+.kpi .sub { color: var(--text-muted); font-size: 11px; margin-top: 2px; }
+.chartbox { position: relative; background: var(--surface-2); border-radius: 8px; padding: 8px 10px 4px; }
+.legend { display: flex; gap: 12px; font-size: 11px; color: var(--text-secondary); }
+.legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 5px; border-radius: 1px; }
+.tip { position: absolute; pointer-events: none; background: #0b0d11; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 11px; display: none; white-space: nowrap; z-index: 3; }
+
+/* stocks */
+.stocks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.stock { background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; padding: 12px; cursor: pointer; transition: border-color .15s; }
+.stock.sel { border-color: var(--series-1); }
+.stock .top { display: flex; justify-content: space-between; align-items: baseline; }
+.stock .sym { font-weight: 700; font-size: 15px; letter-spacing: .5px; }
+.stock .px { font-size: 18px; font-weight: 600; }
+.stock .chg { font-size: 12px; color: var(--text-secondary); }
+.stock svg.spark { width: 100%; height: 44px; display: block; margin: 6px 0 4px; }
+.depth { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px; }
+.depth .side-label { color: var(--text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: .6px; margin-bottom: 2px; }
+.lvl { position: relative; display: flex; justify-content: space-between; padding: 1px 4px; border-radius: 3px; overflow: hidden; }
+.lvl span { position: relative; z-index: 1; }
+.lvl .bar { position: absolute; top: 1px; bottom: 1px; border-radius: 3px; opacity: .28; }
+.bid .bar { right: 0; background: var(--series-1); } .ask .bar { left: 0; background: var(--series-2); }
+.stock .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-secondary); gap: 6px; flex-wrap: wrap; }
+.tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; background: #262b35; font-size: 11px; white-space: nowrap; }
+.tag.live::before, .tag.rebuilding::before, .tag.none::before { content: ""; width: 6px; height: 6px; border-radius: 50%; }
+.tag.live::before { background: var(--good); } .tag.rebuilding::before { background: var(--warn); } .tag.none::before { background: var(--bad); }
+.stock .acts { display: flex; gap: 4px; }
+.stock .acts button { padding: 2px 7px; font-size: 11px; }
+
+/* right column */
+aside { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ticket .row { display: flex; gap: 8px; margin-bottom: 8px; }
+.ticket select, .ticket input { flex: 1; min-width: 0; width: 100%; font: inherit; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.seg { display: flex; flex: 1; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { flex: 1; border: 0; border-radius: 0; padding: 6px; background: var(--surface-2); }
+.seg button.on.buy { background: var(--series-1); color: #fff; } .seg button.on.sell { background: var(--series-2); color: #fff; }
+.ticket label { color: var(--text-secondary); font-size: 11px; display: block; margin-bottom: 3px; }
+.ticket .field { flex: 1; min-width: 0; }
+table { width: 100%; border-collapse: collapse; }
+td, th { padding: 4px 6px; text-align: right; white-space: nowrap; }
+th { color: var(--text-muted); font-weight: 500; font-size: 11px; border-bottom: 1px solid var(--line); }
+td:first-child, th:first-child { text-align: left; }
+tr.you td { color: var(--series-1); font-weight: 600; }
+.tape { max-height: 230px; overflow: auto; font-size: 12px; }
+.tape td { border-bottom: 1px solid #1f232c; }
+
+/* cluster */
+.cluster { grid-column: 1 / -1; display: grid; grid-template-columns: 1.3fr 1fr 1fr 1.4fr; gap: 16px; }
+.cards { display: flex; flex-direction: column; gap: 8px; }
+.card { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.card.down { opacity: .55; border-style: dashed; }
+.card.cut { border-color: var(--warn); }
+.card .name { font-weight: 600; }
+.card .meta { color: var(--text-secondary); font-size: 11px; }
+.card .btns { display: flex; gap: 4px; }
+.card .btns button { padding: 2px 7px; font-size: 11px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.dot.up { background: var(--good); } .dot.down { background: var(--bad); } .dot.cut { background: var(--warn); }
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+input[type=range] { accent-color: var(--series-1); }
+.log { max-height: 300px; overflow: auto; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+.log div { padding: 3px 6px; border-left: 2px solid var(--line); }
+.log .fault { border-color: var(--bad); } .log .recover { border-color: var(--good); } .log .info { border-color: var(--series-1); }
+.log time { color: var(--text-muted); font-family: var(--mono); margin-right: 6px; font-size: 11px; }
+.isrchip { font-family: var(--mono); }
+.isrchip b { color: var(--text-primary); font-weight: 600; }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--surface-2); border: 1px solid var(--bad); color: var(--text-primary); padding: 8px 14px; border-radius: 8px; display: none; z-index: 9; }
+@media (max-width: 1400px) { .perf { grid-template-columns: repeat(4, minmax(0, 1fr)); } .perf .chartbox { grid-column: 1 / -1; } }
+@media (max-width: 1150px) { .stocks { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cluster { grid-template-columns: 1fr 1fr; } .perf { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } .stocks { grid-template-columns: 1fr; } .cluster { grid-template-columns: 1fr; } header { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 title="every order and trade goes through MiniKafka">MiniKafka Exchange</h1>
+  <div class="integrity" id="integrity"></div>
+  <div class="verdict" id="verdict">…</div>
+</header>
+<main>
+  <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+    <section>
+      <h2>Performance <span class="hint">orders are acknowledged once committed on every in-sync copy (Acks=All)</span></h2>
+      <div class="perf">
+        <div class="kpi"><div class="label">Orders / s</div><div class="value num" id="k-ops">–</div><div class="sub" id="k-sent">–</div></div>
+        <div class="kpi"><div class="label">Trades / s</div><div class="value num" id="k-tps">–</div><div class="sub" id="k-settled">–</div></div>
+        <div class="kpi"><div class="label">Order ack latency</div><div class="value num" id="k-lat">–</div><div class="sub">p50 · p99, last 5 s</div></div>
+        <div class="kpi"><div class="label">Last failover pause</div><div class="value num" id="k-stall">–</div><div class="sub" id="k-stall-sub">no pauses yet</div></div>
+        <div class="chartbox">
+          <div class="legend"><span><i style="background:var(--series-1)"></i>orders/s</span><span><i style="background:var(--series-3)"></i>trades/s</span><span class="muted" style="margin-left:auto">last 90 s</span></div>
+          <svg id="perfchart" width="100%" height="88"></svg>
+          <div class="tip" id="perftip"></div>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2>Market <span class="hint">click a stock to trade it · each stock is one partition of the orders topic</span></h2>
+      <div class="stocks" id="stocks"></div>
+    </section>
+  </div>
+  <aside>
+    <section class="ticket">
+      <h2>Order ticket <span class="hint">you trade as “You”</span></h2>
+      <div class="row">
+        <div class="field"><label>Stock</label><select id="t-sym"></select></div>
+        <div class="field"><label>Side</label><div class="seg"><button class="buy on" id="t-buy">Buy</button><button class="sell" id="t-sell">Sell</button></div></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Quantity</label><input id="t-qty" type="number" min="1" value="25"></div>
+        <div class="field"><label>Limit price ($)</label><input id="t-px" type="number" step="0.01"></div>
+      </div>
+      <button class="primary" id="t-send" style="width:100%;padding:8px">Send order</button>
+      <div class="muted" id="t-you" style="margin-top:10px;font-size:12px"></div>
+    </section>
+    <section>
+      <h2>Trade tape</h2>
+      <div class="tape"><table><thead><tr><th>Stock</th><th>Qty</th><th>Price</th><th>Buyer → Seller</th></tr></thead><tbody id="tape"></tbody></table></div>
+    </section>
+    <section>
+      <h2>Traders <span class="hint">by net worth</span></h2>
+      <table><thead><tr><th>Trader</th><th>Cash</th><th>Net worth</th></tr></thead><tbody id="traders"></tbody></table>
+    </section>
+  </aside>
+  <section class="cluster">
+    <div>
+      <h2>Brokers <span class="hint" id="ctl-note"></span></h2>
+      <div class="toolbar">
+        <span id="ctl"></span>
+        <button id="heal">Heal network</button>
+      </div>
+      <div class="cards" id="brokers"></div>
+    </div>
+    <div>
+      <h2>Matching engines <span class="hint">consumer group</span></h2>
+      <div class="toolbar"><button id="add-engine">Add engine</button><span class="muted" id="coord-e"></span></div>
+      <div class="cards" id="engines"></div>
+    </div>
+    <div>
+      <h2>Settlement <span class="hint">consumer group</span></h2>
+      <div class="toolbar"><button id="add-settler">Add worker</button><span class="muted" id="coord-s"></span></div>
+      <div class="cards" id="settlers"></div>
+      <h2 style="margin-top:14px">Trader activity</h2>
+      <div class="toolbar"><input type="range" id="rate" min="0" max="200" step="5"><span class="num" id="rate-v"></span><span class="muted">orders/s</span></div>
+    </div>
+    <div>
+      <h2>Event log</h2>
+      <div class="log" id="log"></div>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const $ = id => document.getElementById(id);
+const usd = c => '$' + (c / 100).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const usd0 = c => '$' + Math.round(c / 100).toLocaleString();
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+let state = null, selected = null, side = 'buy', pxTouched = false;
+
+async function act(body) {
+  const r = await fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (!r.ok) toast(await r.text());
+  refresh();
+}
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 3000); }
+
+function check(cls, label, value) { return `<div class="check ${cls}"><span class="ic">${cls === 'ok' ? '✓' : cls === 'wait' ? '…' : '!'}</span><span>${label} <b class="num">${value}</b></span></div>`; }
+
+function renderIntegrity(s) {
+  const i = s.integrity;
+  const cashOk = i.cashTotal === i.cashExpected;
+  const sharesOk = Object.values(i.sharesTotal).every(v => v === i.sharesExpected);
+  const bad = !cashOk || !sharesOk || i.crossedBooks > 0;
+  const wait = i.missingOrders > 0 || i.unsettled > 0;
+  $('integrity').innerHTML =
+    check(cashOk ? 'ok' : 'bad', 'Cash', usd0(i.cashTotal)) +
+    check(sharesOk ? 'ok' : 'bad', 'Shares', sharesOk ? `${(i.sharesExpected).toLocaleString()} each` : 'mismatch') +
+    check(i.missingOrders ? 'wait' : 'ok', 'Unmatched orders', i.missingOrders) +
+    check(i.unsettled ? 'wait' : 'ok', 'Unsettled trades', i.unsettled) +
+    check(i.crossedBooks ? 'bad' : 'ok', 'Crossed books', i.crossedBooks) +
+    `<div class="check" title="Trades delivered to settlement more than once and ignored by trade ID"><span>Duplicates ignored <b class="num">${i.dupSkipped}</b></span></div>`;
+  const v = $('verdict');
+  v.className = 'verdict ' + (bad ? 'bad' : wait ? 'wait' : 'ok');
+  v.textContent = bad ? 'BROKEN' : wait ? 'CATCHING UP' : 'BALANCED';
+}
+
+function renderPerf(s) {
+  const p = s.perf;
+  $('k-ops').textContent = p.ordersPerSec.toFixed(0);
+  $('k-tps').textContent = p.tradesPerSec.toFixed(0);
+  $('k-sent').textContent = `${s.sent.toLocaleString()} acknowledged` + (s.failed ? ` · ${s.failed} timed out` : '');
+  $('k-settled').textContent = `${s.settled.toLocaleString()} settled`;
+  $('k-lat').innerHTML = `${p.p50.toFixed(1)} · ${p.p99 >= 100 ? p.p99.toFixed(0) : p.p99.toFixed(1)}<span style="font-size:13px;color:var(--text-secondary)"> ms</span>`;
+  if (p.stallMs) {
+    $('k-stall').innerHTML = (p.stallMs / 1000).toFixed(1) + '<span style="font-size:13px;color:var(--text-secondary)"> s</span>';
+    $('k-stall-sub').textContent = `longest recent: ${p.stallSymbol} orders, ${p.stallAgo}s ago`;
+  }
+  drawPerf(p.series);
+}
+
+function drawPerf(series) {
+  const svg = $('perfchart'), W = svg.clientWidth || 400, H = 88, padL = 26, padB = 4, padT = 6;
+  if (!series.length) { svg.innerHTML = ''; return; }
+  const max = Math.max(10, ...series.map(d => Math.max(d.orders, d.trades)));
+  const n = 90, x = i => padL + (W - padL - 4) * (i + n - series.length) / (n - 1), y = v => padT + (H - padT - padB) * (1 - v / max);
+  const path = k => series.map((d, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(d[k]).toFixed(1)}`).join('');
+  const ticks = [0, Math.round(max / 2), max];
+  svg.innerHTML = ticks.map(t => `<line x1="${padL}" x2="${W - 4}" y1="${y(t)}" y2="${y(t)}" stroke="#2a2f3a" stroke-width="1"/><text x="${padL - 4}" y="${y(t) + 3}" fill="#6b7280" font-size="9" text-anchor="end">${t}</text>`).join('') +
+    `<path d="${path('orders')}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round"/>` +
+    `<path d="${path('trades')}" fill="none" stroke="var(--series-3)" stroke-width="2" stroke-linejoin="round"/>` +
+    `<line id="perfx" y1="${padT}" y2="${H - padB}" stroke="#6b7280" stroke-width="1" visibility="hidden"/>`;
+  svg.onmousemove = e => {
+    const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
+    let best = 0; series.forEach((d, i) => { if (Math.abs(x(i) - mx) < Math.abs(x(best) - mx)) best = i; });
+    const d = series[best], tip = $('perftip'), line = svg.querySelector('#perfx');
+    line.setAttribute('x1', x(best)); line.setAttribute('x2', x(best)); line.setAttribute('visibility', 'visible');
+    tip.style.display = 'block'; tip.style.left = Math.min(x(best) + 14, W - 120) + 'px'; tip.style.top = '18px';
+    tip.innerHTML = `${new Date(d.t * 1000).toLocaleTimeString()}<br>orders/s <b>${d.orders}</b><br>trades/s <b>${d.trades}</b><br>ack p99 <b>${d.p99.toFixed(1)} ms</b>`;
+  };
+  svg.onmouseleave = () => { $('perftip').style.display = 'none'; const l = svg.querySelector('#perfx'); if (l) l.setAttribute('visibility', 'hidden'); };
+}
+
+function spark(h, open) {
+  if (h.length < 2) return '<svg class="spark"></svg>';
+  const W = 240, H = 44, lo = Math.min(...h, open), hi = Math.max(...h, open), span = Math.max(1, hi - lo);
+  const x = i => 2 + (W - 4) * i / (h.length - 1), y = v => 3 + (H - 6) * (1 - (v - lo) / span);
+  const d = h.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><title>last ${h.length} trades: ${usd(Math.min(...h))} – ${usd(Math.max(...h))}</title>` +
+    `<line x1="0" x2="${W}" y1="${y(open)}" y2="${y(open)}" stroke="#3a404c" stroke-dasharray="3 3" stroke-width="1" vector-effect="non-scaling-stroke"/>` +
+    `<path d="${d}" fill="none" stroke="var(--text-primary)" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
+}
+
+function depth(levels, cls, maxQ) {
+  let rows = '';
+  for (let k = 0; k < 5; k++) {
+    const l = levels[k];
+    if (!l) { rows += `<div class="lvl ${cls}"><span>&nbsp;</span></div>`; continue; }
+    const w = Math.max(4, 100 * l.qty / maxQ);
+    rows += cls === 'bid'
+      ? `<div class="lvl bid"><div class="bar" style="width:${w}%"></div><span class="num">${l.qty}</span><span class="num">${(l.price / 100).toFixed(2)}</span></div>`
+      : `<div class="lvl ask"><div class="bar" style="width:${w}%"></div><span class="num">${(l.price / 100).toFixed(2)}</span><span class="num">${l.qty}</span></div>`;
+  }
+  return rows;
+}
+
+function renderStocks(s) {
+  $('stocks').innerHTML = s.stocks.map(st => {
+    const bids = st.bids || [], asks = st.asks || [];
+    const maxQ = Math.max(1, ...bids.slice(0, 5).map(l => l.qty), ...asks.slice(0, 5).map(l => l.qty));
+    const chg = st.last - st.open, pct = 100 * chg / st.open;
+    const status = st.status === 'live' ? 'live' : st.status === 'rebuilding' ? 'rebuilding' : 'none';
+    const out = (st.replicas || []).filter(id => !(st.isr || []).includes(id));
+    const isr = `ISR ${(st.isr || []).join(',')}` + (out.length ? ` <span style="color:var(--warn)">(${out.join(',')} behind)</span>` : '');
+    return `<div class="stock ${selected === st.symbol ? 'sel' : ''}" data-sym="${st.symbol}">
+      <div class="top"><span class="sym">${st.symbol}</span><span class="px num">${usd(st.last)}</span></div>
+      <div class="top"><span class="muted" style="font-size:11px">partition ${st.partition}</span><span class="chg num">${chg >= 0 ? '▲' : '▼'} ${Math.abs(pct).toFixed(2)}%</span></div>
+      ${spark(st.history || [], st.open)}
+      <div class="depth">
+        <div><div class="side-label">Bids</div>${depth(bids, 'bid', maxQ)}</div>
+        <div><div class="side-label">Asks</div>${depth(asks, 'ask', maxQ)}</div>
+      </div>
+      <div class="foot">
+        <span class="tag ${status}">${st.engine ? 'engine ' + st.engine : 'no engine'} · ${st.status}</span>
+        <span class="isrchip" title="leader broker and leader epoch of this stock's orders partition">${st.leader > 0 ? 'leader b' + st.leader : 'no leader'} · epoch ${st.epoch}</span>
+      </div>
+      <div class="foot" style="border:0;padding-top:0;margin-top:6px">
+        <span class="isrchip" title="in-sync copies and high watermark (orders committed so far)">${isr} · HW ${st.hw >= 0 ? st.hw.toLocaleString() : '–'}</span>
+      </div>
+      <div class="foot" style="border:0;padding-top:0;margin-top:6px;justify-content:flex-end">
+        <span class="acts"><button class="danger" data-act="kill-leader" data-id="${st.partition}">Crash leader</button><button class="danger" data-act="isolate-leader" data-id="${st.partition}">Cut off leader</button></span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderSide(s) {
+  const sel = $('t-sym');
+  if (!sel.options.length) {
+    sel.innerHTML = s.stocks.map(st => `<option>${st.symbol}</option>`).join('');
+    selected = s.stocks[0].symbol;
+  }
+  if (sel.value !== selected) sel.value = selected;
+  const st = s.stocks.find(x => x.symbol === selected);
+  if (st && !pxTouched) $('t-px').value = (st.last / 100).toFixed(2);
+  const me = s.traders.find(t => t.name === 'You');
+  if (me) $('t-you').innerHTML = `You hold <b class="num">${usd(me.cash)}</b> cash and <b class="num">${(me.shares[selected] || 0).toLocaleString()}</b> ${selected}. Orders go through the same idempotent producer as everyone else's.`;
+  $('tape').innerHTML = s.tape.slice().reverse().slice(0, 30).map(t =>
+    `<tr class="${t.buyer === 'You' || t.seller === 'You' ? 'you' : ''}"><td>${t.symbol}</td><td class="num">${t.qty}</td><td class="num">${(t.price / 100).toFixed(2)}</td><td>${esc(t.buyer)} → ${esc(t.seller)}</td></tr>`).join('');
+  $('traders').innerHTML = s.traders.map(t => `<tr class="${t.name === 'You' ? 'you' : ''}"><td>${esc(t.name)}</td><td class="num">${usd0(t.cash)}</td><td class="num">${usd0(t.netWorth)}</td></tr>`).join('');
+}
+
+function renderCluster(s) {
+  const c = s.cluster;
+  $('ctl').innerHTML = c.controller
+    ? `<span class="dot up"></span>Controller up <button class="danger" data-act="kill-controller">Crash</button>`
+    : `<span class="dot down"></span>Controller down <button data-act="restart-controller">Restart</button>`;
+  $('ctl-note').textContent = c.stale ? 'leader view frozen while the controller is down' : '';
+  $('brokers').innerHTML = c.brokers.map(b => {
+    const st = !b.running ? 'down' : b.isolated ? 'cut' : 'up';
+    return `<div class="card ${st === 'down' ? 'down' : st === 'cut' ? 'cut' : ''}"><div><span class="dot ${st}"></span><span class="name">Broker ${b.id}</span>
+      <div class="meta">${!b.running ? 'crashed · disk kept' : b.isolated ? 'cut off from the network' : `leads ${b.leads} partitions`}</div></div>
+      <div class="btns">${b.running ? `<button class="danger" data-act="kill-broker" data-id="${b.id}">Crash</button><button class="danger" data-act="isolate-broker" data-id="${b.id}">Cut off</button>` : `<button data-act="restart-broker" data-id="${b.id}">Restart</button>`}</div></div>`;
+  }).join('');
+  $('coord-e').textContent = c.coordinator.engines > 0 ? `coordinator: broker ${c.coordinator.engines}` : '';
+  $('coord-s').textContent = c.coordinator.settlers > 0 ? `coordinator: broker ${c.coordinator.settlers}` : '';
+  $('engines').innerHTML = s.engines.map(e => {
+    const st = !e.alive ? 'down' : e.isolated ? 'cut' : 'up';
+    return `<div class="card ${st === 'down' ? 'down' : st === 'cut' ? 'cut' : ''}"><div><span class="dot ${st}"></span><span class="name">Engine ${e.id}</span>
+      <div class="meta">${!e.alive ? 'crashed' : (e.isolated ? 'cut off · ' : '') + ((e.owns || []).length ? (e.owns || []).join(', ') : 'no stocks') + (e.generation >= 0 ? ` · gen ${e.generation}` : '')}</div></div>
+      <div class="btns">${e.alive ? `<button class="danger" data-act="kill-engine" data-id="${e.id}">Crash</button>${e.isolated ? '' : `<button class="danger" data-act="isolate-engine" data-id="${e.id}">Cut off</button>`}` : ''}</div></div>`;
+  }).join('');
+  $('settlers').innerHTML = s.settlers.map(w => `<div class="card ${w.alive ? '' : 'down'}"><div><span class="dot ${w.alive ? 'up' : 'down'}"></span><span class="name">Worker ${w.id}</span>
+      <div class="meta">${w.alive ? `${(w.owns || []).length ? w.owns.join(', ') : 'no partitions'} · ${w.count.toLocaleString()} delivered` : 'crashed · no commit'}</div></div>
+      <div class="btns">${w.alive ? `<button class="danger" data-act="kill-settler" data-id="${w.id}">Crash</button>` : ''}</div></div>`).join('');
+  const r = $('rate'); if (document.activeElement !== r) r.value = s.rate; $('rate-v').textContent = r.value;
+  $('log').innerHTML = s.events.slice(0, 60).map(e => `<div class="${e.kind}"><time>${new Date(e.at).toLocaleTimeString()}</time>${esc(e.text)}</div>`).join('');
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    state = await r.json();
+  } catch (e) { return; }
+  renderIntegrity(state); renderPerf(state); renderStocks(state); renderSide(state); renderCluster(state);
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (b) { e.stopPropagation(); act({action: b.dataset.act, id: +(b.dataset.id || 0)}); return; }
+  const card = e.target.closest('.stock');
+  if (card) { selected = card.dataset.sym; pxTouched = false; renderStocks(state); renderSide(state); }
+});
+$('t-sym').onchange = e => { selected = e.target.value; pxTouched = false; renderStocks(state); renderSide(state); };
+$('t-px').oninput = () => pxTouched = true;
+$('t-buy').onclick = () => { side = 'buy'; $('t-buy').classList.add('on'); $('t-sell').classList.remove('on'); };
+$('t-sell').onclick = () => { side = 'sell'; $('t-sell').classList.add('on'); $('t-buy').classList.remove('on'); };
+$('t-send').onclick = () => {
+  const qty = Math.round(+$('t-qty').value), price = Math.round(+$('t-px').value * 100);
+  if (!(qty > 0 && price > 0)) return toast('Enter a quantity and a price');
+  act({action: 'order', symbol: selected, buy: side === 'buy', qty, price});
+  pxTouched = false;
+};
+$('heal').onclick = () => act({action: 'heal'});
+$('add-engine').onclick = () => act({action: 'add-engine'});
+$('add-settler').onclick = () => act({action: 'add-settler'});
+$('rate').oninput = e => $('rate-v').textContent = e.target.value;
+$('rate').onchange = e => act({action: 'set-rate', id: +e.target.value});
+refresh(); setInterval(refresh, 600);
+</script>
+</body>
+</html>

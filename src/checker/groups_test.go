@@ -8,8 +8,6 @@ import (
 	"minikafka/storage"
 )
 
-// Hand-made group histories with one planted problem each.
-
 func tp(p int32) broker.TopicPartition { return broker.TopicPartition{Topic: "t", Partition: p} }
 
 func crec(p int32, off int64, v string) client.ConsumerRecord {
@@ -38,13 +36,10 @@ func TestGroupCleanHistory(t *testing.T) {
 	h.RecordAssignment("m1", 1, []broker.TopicPartition{tp(0), tp(1)})
 	h.RecordProcessed("m1", []client.ConsumerRecord{crec(0, 0, "a"), crec(0, 1, "b")})
 	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(0, 2), CommitAccepted)
-	// m1 dies; m2 takes over in generation 2 and redelivers b (allowed).
 	h.RecordAssignment("m2", 2, []broker.TopicPartition{tp(0), tp(1)})
 	h.RecordProcessed("m2", []client.ConsumerRecord{crec(0, 1, "b"), crec(0, 2, "c"), crec(1, 0, "x")})
 	h.RecordCommit(h.BeginCommit(), "m2", 2, append(commitAt(0, 3), commitAt(1, 1)...), CommitAccepted)
-	// A stale commit from m1 that the coordinator rejected doesn't count.
 	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(1, 1), CommitRejected)
-	// So does one that never got an answer (it never arrived).
 	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(0, 1), CommitUnknown)
 	rep := h.Check(groupLog())
 	if !rep.OK() {
@@ -69,7 +64,7 @@ func TestGroupDetectsCommitByNonOwner(t *testing.T) {
 	h.RecordAssignment("m1", 1, []broker.TopicPartition{tp(0)})
 	h.RecordAssignment("m2", 1, []broker.TopicPartition{tp(1)})
 	h.RecordProcessed("m2", []client.ConsumerRecord{crec(1, 0, "x")})
-	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(1, 1), CommitAccepted) // accepted, but m1 doesn't own partition 1
+	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(1, 1), CommitAccepted)
 	wantViolation(t, h.Check(groupLog()), "GROUP COMMIT")
 }
 
@@ -79,7 +74,6 @@ func TestGroupDetectsCommitFromOldGeneration(t *testing.T) {
 	h.RecordAssignment("m1", 1, []broker.TopicPartition{tp(0)})
 	h.RecordAssignment("m2", 2, []broker.TopicPartition{tp(0)})
 	h.RecordProcessed("m1", []client.ConsumerRecord{crec(0, 0, "a")})
-	// Accepted in generation 2, which m1 is not part of.
 	h.RecordCommit(h.BeginCommit(), "m1", 2, commitAt(0, 1), CommitAccepted)
 	wantViolation(t, h.Check(groupLog()), "GROUP COMMIT")
 }
@@ -89,7 +83,7 @@ func TestGroupDetectsCommitBeforeProcessing(t *testing.T) {
 	groupSends(&h)
 	h.RecordAssignment("m1", 1, []broker.TopicPartition{tp(0)})
 	h.RecordProcessed("m1", []client.ConsumerRecord{crec(0, 0, "a")})
-	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(0, 2), CommitAccepted) // b not processed yet
+	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(0, 2), CommitAccepted)
 	h.RecordProcessed("m1", []client.ConsumerRecord{crec(0, 1, "b")})
 	wantViolation(t, h.Check(groupLog()), "AT-LEAST-ONCE")
 }
@@ -115,15 +109,12 @@ func TestGroupDetectsStaleCommitAccepted(t *testing.T) {
 	groupSends(&h)
 	h.RecordAssignment("m1", 1, []broker.TopicPartition{tp(0)})
 	h.RecordProcessed("m1", []client.ConsumerRecord{crec(0, 0, "a")})
-	// m1 is replaced; m2 gets generation 2. Only then does m1 commit
-	// with generation 1, and the coordinator (wrongly) accepts it.
 	h.RecordAssignment("m2", 2, []broker.TopicPartition{tp(0)})
 	h.RecordCommit(h.BeginCommit(), "m1", 1, commitAt(0, 1), CommitAccepted)
 	wantViolation(t, h.Check(groupLog()), "STALE COMMIT")
 }
 
-// A commit that began before the new generation was handed out may be
-// accepted even if its reply is recorded later.
+// A commit that began before the new generation was handed out may be accepted even if its reply is recorded later.
 func TestGroupAllowsCommitRacingRebalance(t *testing.T) {
 	var h History
 	groupSends(&h)
@@ -137,8 +128,7 @@ func TestGroupAllowsCommitRacingRebalance(t *testing.T) {
 	}
 }
 
-// A commit with no answer may have been applied, so it must still only
-// cover processed records.
+// A commit with no answer may have been applied, so it must still only cover processed records.
 func TestGroupChecksUnknownCommits(t *testing.T) {
 	var h History
 	groupSends(&h)

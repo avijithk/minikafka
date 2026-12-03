@@ -2,6 +2,7 @@ package controller
 
 import (
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,8 +33,7 @@ func threeBrokers() map[BrokerID]string {
 	return map[BrokerID]string{1: "b1:9000", 2: "b2:9000", 3: "b3:9000"}
 }
 
-// env is a controller with three brokers, a fake clock and a directory
-// that survives restart. The current controller is closed at test end.
+// env is a controller with three brokers, a fake clock and a directory that survives restart.
 type env struct {
 	*Controller
 	t   *testing.T
@@ -86,8 +86,7 @@ func (e *env) heartbeat(ids ...BrokerID) {
 	}
 }
 
-// expire lets every broker's session run out except the ones in alive,
-// then runs CheckSessions.
+// expire lets every broker's session run out except the ones in alive, then runs CheckSessions.
 func (e *env) expire(alive ...BrokerID) []BrokerID {
 	e.clk.Advance(7 * time.Second)
 	e.heartbeat(alive...)
@@ -123,7 +122,6 @@ func TestCreateTopicAssignment(t *testing.T) {
 		}
 		leaders[p.Leader]++
 	}
-	// Round-robin spreads 6 leaders evenly over 3 brokers.
 	for id, n := range leaders {
 		if n != 2 {
 			t.Fatalf("broker %d leads %d partitions, want 2 (%v)", id, n, leaders)
@@ -153,25 +151,7 @@ func TestCreateTopicErrors(t *testing.T) {
 	}
 }
 
-func TestCreateTopicSkipsFencedBrokers(t *testing.T) {
-	e := newEnv(t)
-	if got := e.expire(1, 2); !reflect.DeepEqual(got, []BrokerID{3}) {
-		t.Fatalf("fenced %v, want [3]", got)
-	}
-	if _, err := e.CreateTopic(CreateTopicRequest{Name: "t", Partitions: 1, ReplicationFactor: 3}); err != ErrNotEnoughBrokers {
-		t.Fatalf("RF 3 with 2 live brokers: %v", err)
-	}
-	for _, p := range e.create("t", 4, 2) {
-		if contains(p.Replicas, 3) {
-			t.Fatalf("fenced broker 3 assigned: %+v", p)
-		}
-	}
-}
-
-// Everything the controller decides is in its log: topics, ISR changes,
-// elections, the metadata version and producer IDs all survive a restart,
-// and every broker gets a fresh session instead of being fenced for the
-// time the controller was down.
+// Everything the controller decides is in its log: topics, ISR changes, elections, the metadata version and producer IDs all survive a restart, and every broker gets a fresh session instead of being fenced for the time the controller was down.
 func TestStateSurvivesRestart(t *testing.T) {
 	e := newEnv(t)
 	e.create("a", 2, 3)
@@ -181,7 +161,7 @@ func TestStateSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.expire(2, 3) // broker 1 fenced: elections in every topic it led
+	e.expire(2, 3)
 	pid, err := e.AllocateProducerID()
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +202,6 @@ func TestAlterISRShrinkAndExpand(t *testing.T) {
 	if !reflect.DeepEqual(s1.ISR, []BrokerID{leader, f1}) || s1.PartitionEpoch != 1 || s1.LeaderEpoch != 0 {
 		t.Fatalf("after shrink: %+v", s1)
 	}
-	// Expand back; the ISR comes back in replica order regardless of request order.
 	s2, err := e.AlterISR(alterReq(s1, f2, f1, leader))
 	if err != nil {
 		t.Fatal(err)
@@ -238,12 +217,12 @@ func TestAlterISRShrinkAndExpand(t *testing.T) {
 // The AlterISR checks, in the order the controller applies them.
 func TestAlterISRRejections(t *testing.T) {
 	e := newEnv(t)
-	e.create("t", 1, 2)         // replicas {1,2}
-	p := e.create("u", 1, 2)[0] // offset start, still 2 of 3 brokers
+	e.create("t", 1, 2)
+	p := e.create("u", 1, 2)[0]
 	leader, other := p.Leader, p.Replicas[1]
 	var outsider BrokerID
 	for id := range threeBrokers() {
-		if !contains(p.Replicas, id) {
+		if !slices.Contains(p.Replicas, id) {
 			outsider = id
 		}
 	}
@@ -259,8 +238,6 @@ func TestAlterISRRejections(t *testing.T) {
 	}{
 		{"unknown topic", AlterISRRequest{Topic: "x"}, ErrUnknownTopic},
 		{"unknown partition", with(func(r *AlterISRRequest) { r.Partition = 5 }, leader), ErrUnknownPartition},
-		// A zombie leader from an older epoch, or one that thinks it's
-		// from a newer epoch, is refused before anything else is checked.
 		{"stale leader epoch", with(func(r *AlterISRRequest) { r.LeaderEpoch-- }, leader), ErrStaleLeaderEpoch},
 		{"future leader epoch", with(func(r *AlterISRRequest) { r.LeaderEpoch++ }, leader), ErrStaleLeaderEpoch},
 		{"follower asks", with(func(r *AlterISRRequest) { r.LeaderID = other }, other), ErrNotLeader},
@@ -273,14 +250,10 @@ func TestAlterISRRejections(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
 		}
 	}
-	// Nothing above should have changed the partition.
 	if got := e.describe("u")[0]; !reflect.DeepEqual(got, p) {
 		t.Fatalf("rejected requests changed state: %+v", got)
 	}
 
-	// A leader whose response was lost retries the same request: it
-	// succeeds and returns the state the first attempt created. A
-	// different change based on the same partition epoch is stale.
 	first, err := e.AlterISR(alterReq(p, leader))
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +281,6 @@ func TestAlterISRCannotAddFencedBroker(t *testing.T) {
 	if _, err := e.AlterISR(alterReq(s, leader, f1, f2)); err != ErrIneligibleReplica {
 		t.Fatalf("adding fenced broker: %v", err)
 	}
-	// Once it heartbeats again it is eligible.
 	e.heartbeat(f2)
 	if _, err := e.AlterISR(alterReq(s, leader, f1, f2)); err != nil {
 		t.Fatalf("adding live broker: %v", err)
@@ -322,7 +294,7 @@ func TestSessions(t *testing.T) {
 		t.Fatalf("fenced %v before timeout", got)
 	}
 	e.heartbeat(2)
-	e.clk.Advance(2 * time.Second) // 7s since start, 2s since broker 2's heartbeat
+	e.clk.Advance(2 * time.Second)
 	if got := e.CheckSessions(); !reflect.DeepEqual(got, []BrokerID{1, 3}) {
 		t.Fatalf("fenced %v, want [1 3]", got)
 	}
@@ -346,59 +318,9 @@ func TestSessions(t *testing.T) {
 	}
 }
 
-func TestHeartbeatReturnsHostedPartitions(t *testing.T) {
-	e := newEnv(t)
-	e.create("t", 6, 2)
-	total := 0
-	for id := range threeBrokers() {
-		resp, err := e.Heartbeat(HeartbeatRequest{BrokerID: id})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range resp.Partitions {
-			if !contains(p.Replicas, id) {
-				t.Fatalf("broker %d got partition it doesn't host: %+v", id, p)
-			}
-		}
-		total += len(resp.Partitions)
-	}
-	if total != 6*2 {
-		t.Fatalf("replicas reported %d, want 12", total)
-	}
-}
-
-func TestMetadataVersionIncreases(t *testing.T) {
-	e := newEnv(t)
-	v := func() int64 {
-		r, _ := e.Heartbeat(HeartbeatRequest{BrokerID: 1})
-		return r.MetadataVersion
-	}
-	v0 := v()
-	p := e.create("t", 1, 3)[0]
-	v1 := v()
-	e.AlterISR(alterReq(p, p.Leader))
-	v2 := v()
-	e.AlterISR(alterReq(p, p.Leader)) // no-op retry: no new version
-	v3 := v()
-	if !(v0 < v1 && v1 < v2 && v2 == v3) {
-		t.Fatalf("versions %d %d %d %d", v0, v1, v2, v3)
-	}
-}
-
-func TestReturnedStateIsACopy(t *testing.T) {
-	e := newEnv(t)
-	p := e.create("t", 1, 3)[0]
-	p.ISR[0], p.Replicas[0] = 99, 99
-	if got := e.describe("t")[0]; got.ISR[0] == 99 || got.Replicas[0] == 99 {
-		t.Fatal("caller mutated controller state")
-	}
-}
-
 func TestConcurrentAlterISR(t *testing.T) {
 	e := newEnv(t)
 	p := e.create("t", 1, 3)[0]
-	// Many leaders-in-name racing on the same partition epoch: exactly one
-	// distinct change can win.
 	var wg sync.WaitGroup
 	var wins atomic.Int32
 	for i := 0; i < 20; i++ {

@@ -12,24 +12,7 @@ import (
 	"minikafka/controller"
 )
 
-// Test 7: kill a consumer before it commits, partition one away from its
-// group, and kill the group coordinator, while writers keep writing.
-// [Properties 8, 9]
-//
-// Three group members consume a 4-partition topic, each committing after
-// every batch it processes. Then, one after another:
-//   - member 0 crashes between processing a batch and committing it, so
-//     its partitions must be redelivered from its last commit;
-//   - member 1 is cut off from everyone for longer than its session, so
-//     the group moves on without it; when it comes back, anything it
-//     tries to commit for its old generation must be rejected;
-//   - the coordinator's broker is killed, so another broker must take
-//     over the group from the offsets log.
-//
-// Afterwards the writers stop and the group drains the topic. The checker
-// then requires one owner per partition per generation, only owners
-// committing, every commit covering only processed records, and every
-// record processed at least once.
+// Test 7: kill a consumer before it commits, partition one away from its group, and kill the group coordinator, while writers keep writing.
 func TestConsumerGroupFaults(t *testing.T) {
 	h := newHarness(t, 4, 7)
 	h.work = &checker.Workload{
@@ -52,20 +35,17 @@ func TestConsumerGroupFaults(t *testing.T) {
 	if err := h.work.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1500 * time.Millisecond) // the group forms and consumes
+	time.Sleep(1500 * time.Millisecond)
 
 	t.Log("crashing member 0 before it commits")
 	h.work.CrashMember(0)
-	time.Sleep(1500 * time.Millisecond) // its session expires; partitions move
+	time.Sleep(1500 * time.Millisecond)
 
-	// Cut off for several of its client timeouts, so it keeps trying
-	// (and failing) to commit for its old generation after the group has
-	// moved on.
 	t.Log("cutting member 1 off from everyone")
 	h.c.Net.Isolate("member1")
 	time.Sleep(3 * time.Second)
 	h.c.Heal()
-	time.Sleep(1000 * time.Millisecond) // it rejoins
+	time.Sleep(1000 * time.Millisecond)
 
 	n, err := h.cl.Partitions(broker.OffsetsTopic)
 	if err != nil {
@@ -89,7 +69,6 @@ func TestConsumerGroupFaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Drain: stop writing and let the surviving members finish the topic.
 	h.work.StopWriters()
 	if err := h.c.WaitStable(h.topic, 10*time.Second); err != nil {
 		t.Fatal(err)

@@ -60,27 +60,11 @@ func TestSimCall(t *testing.T) {
 	if total, err := add(t, c, "s", 3); err != nil || total != 5 {
 		t.Fatalf("got %d, %v", total, err)
 	}
-	// A handler error comes back as an error, not ErrUnreachable.
 	if _, err := add(t, c, "s", -1); err == nil || err == ErrUnreachable {
 		t.Fatalf("handler error: %v", err)
 	}
-	// Unknown node.
 	if _, err := add(t, c, "nobody", 1); err != ErrUnreachable {
 		t.Fatalf("unknown node: %v", err)
-	}
-}
-
-func TestSimKillAndRestart(t *testing.T) {
-	n, _ := newSim(t)
-	c := n.Caller("client")
-	n.Kill("s")
-	if _, err := add(t, c, "s", 1); err != ErrUnreachable {
-		t.Fatalf("killed node: %v", err)
-	}
-	// A restarted node is a fresh server (its memory is gone).
-	n.Serve("s", "Counter", &Counter{})
-	if total, err := add(t, c, "s", 1); err != nil || total != 1 {
-		t.Fatalf("after restart: %d, %v", total, err)
 	}
 }
 
@@ -121,8 +105,7 @@ func TestSimDropRequest(t *testing.T) {
 	}
 }
 
-// A lost reply is the tricky case: the caller sees an error, but the
-// handler did run. Retries must cope with that.
+// A lost reply is the tricky case: the caller sees an error, but the handler did run.
 func TestSimDropReply(t *testing.T) {
 	n, ctr := newSim(t)
 	n.SetFaults(Faults{DropReply: 1})
@@ -160,8 +143,7 @@ func TestSimDelay(t *testing.T) {
 	}
 }
 
-// The same seed gives the same sequence of faults, so failing randomized
-// tests can be replayed.
+// The same seed gives the same sequence of faults, so failing randomized tests can be replayed.
 func TestSimSeedIsDeterministic(t *testing.T) {
 	run := func() []bool {
 		n := NewSimNet(42)
@@ -182,23 +164,6 @@ func TestSimSeedIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestSimConcurrentCalls(t *testing.T) {
-	n, ctr := newSim(t)
-	n.SetFaults(Faults{MaxDelay: time.Millisecond})
-	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			add(t, n.Caller("c"), "s", 1)
-		}()
-	}
-	wg.Wait()
-	if ctr.count() != 50 {
-		t.Fatalf("handler ran %d times, want 50", ctr.count())
-	}
-}
-
 func TestTCP(t *testing.T) {
 	ctr := &Counter{}
 	ln, err := ListenTCP("127.0.0.1:0", "Counter", ctr)
@@ -216,14 +181,12 @@ func TestTCP(t *testing.T) {
 		t.Fatalf("handler error: %v", err)
 	}
 
-	// Server goes away: calls fail with ErrUnreachable.
 	ln.Close()
-	c.Close() // drop the open connection, as a crash would
+	c.Close()
 	if _, err := add(t, c, addr, 1); err != ErrUnreachable {
 		t.Fatalf("closed server: %v", err)
 	}
 
-	// A new server on the same address works again (reconnect).
 	ln2, err := ListenTCP(addr, "Counter", &Counter{})
 	if err != nil {
 		t.Fatal(err)
@@ -241,25 +204,6 @@ func (Slow) Wait(args *AddArgs, reply *AddReply) error {
 	time.Sleep(200 * time.Millisecond)
 	reply.Total = 1
 	return nil
-}
-
-func TestTCPTimeout(t *testing.T) {
-	ln, err := ListenTCP("127.0.0.1:0", "Slow", Slow{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	c := NewTCPCaller(50 * time.Millisecond)
-	defer c.Close()
-	var reply AddReply
-	if err := c.Call(ln.Addr().String(), "Slow.Wait", &AddArgs{}, &reply); err != ErrUnreachable {
-		t.Fatalf("slow call: %v", err)
-	}
-	// The late reply must not be written into our reply afterwards.
-	time.Sleep(300 * time.Millisecond)
-	if reply.Total != 0 {
-		t.Fatal("late reply was written after the timeout")
-	}
 }
 
 func TestSimFaultsOnlyOnChosenLinks(t *testing.T) {

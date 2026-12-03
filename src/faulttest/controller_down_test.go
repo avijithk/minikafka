@@ -11,18 +11,12 @@ import (
 	"minikafka/storage"
 )
 
-// Test 9: kill the controller, then kill a follower. While the controller
-// is down the leader can't drop the dead follower from the ISR, so an
-// Acks=All write has to wait (the same rule that stops a cut-off leader
-// from committing alone). Nothing may be lost, and the write goes through
-// once the controller is back. [Properties 1, 7, 10]
+// Test 9: kill the controller, then kill a follower.
 func TestControllerDownThenFollowerDies(t *testing.T) {
 	h := newHarness(t, 1, 9)
 	st := h.state(0)
 	leader, follower := st.Leader, firstOther(st.Replicas, st.Leader)
 
-	// Writes go straight to the leader so the test controls exactly which
-	// broker gets them and how long each one may wait.
 	seq := 0
 	write := func(timeout time.Duration) (broker.ProduceReply, error) {
 		value := fmt.Sprintf("w-%d", seq)
@@ -51,13 +45,11 @@ func TestControllerDownThenFollowerDies(t *testing.T) {
 		mustWrite("write before the controller dies")
 	}
 
-	// With the controller down, the current leader keeps working.
 	h.c.KillController()
 	for i := 0; i < 5; i++ {
 		mustWrite("write with the controller down")
 	}
 
-	// Now a follower dies too. The next Acks=All write must not commit.
 	h.c.KillBroker(follower)
 	type result struct {
 		reply broker.ProduceReply
@@ -68,7 +60,7 @@ func TestControllerDownThenFollowerDies(t *testing.T) {
 		reply, err := write(30 * time.Second)
 		done <- result{reply, err}
 	}()
-	wait := 5 * 400 * time.Millisecond // well past the lag timeout
+	wait := 5 * 400 * time.Millisecond
 	select {
 	case r := <-done:
 		t.Fatalf("Acks=All write returned while the controller was down and a dead follower was in the ISR: %+v %v", r.reply, r.err)
@@ -82,8 +74,6 @@ func TestControllerDownThenFollowerDies(t *testing.T) {
 		t.Fatalf("HW moved to %d past the blocked write at offset 10", info.HighWatermark)
 	}
 
-	// Bring the controller back: it fences the dead follower, the ISR
-	// shrinks, and the waiting write commits.
 	restarted := time.Now()
 	if err := h.c.StartController(); err != nil {
 		t.Fatal(err)
@@ -96,8 +86,6 @@ func TestControllerDownThenFollowerDies(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("blocked write never completed after the controller came back")
 	}
-	// Property 10's bound: session timeout + 2s (the controller gives
-	// every broker a fresh session when it restarts).
 	if took := time.Since(restarted); took > 600*time.Millisecond+2*time.Second {
 		t.Fatalf("writes resumed %v after the controller restarted", took)
 	}
@@ -105,8 +93,6 @@ func TestControllerDownThenFollowerDies(t *testing.T) {
 		mustWrite("write after the controller restarts")
 	}
 
-	// finish restarts the follower, waits for a full ISR, runs the checker
-	// and compares replicas.
 	if rep := h.finish(); rep.Acked != 16 {
 		t.Fatalf("%d writes acknowledged, want 16", rep.Acked)
 	}

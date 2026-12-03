@@ -1,8 +1,6 @@
 package broker
 
-// Service exposes a Broker over transport (net/rpc) as "Broker.Produce",
-// "Broker.Fetch", "Broker.EpochEnd" and the consumer-group calls
-// ("Broker.JoinGroup", ...). Errors travel in the reply's Err field.
+// Service exposes a Broker over transport (net/rpc) as "Broker.Produce", "Broker.Fetch", "Broker.EpochEnd" and the consumer-group calls ("Broker.JoinGroup", ...).
 type Service struct {
 	b *Broker
 }

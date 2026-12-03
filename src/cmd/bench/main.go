@@ -1,34 +1,4 @@
-// Command bench measures MiniKafka performance on an in-process cluster
-// (real disks and fsync, simulated network). Each benchmark runs -runs
-// times on a fresh cluster and the median is reported, as in the proposal.
-//
-//	go run ./cmd/bench -mode throughput -brokers 3 -rf 3
-//	go run ./cmd/bench -mode throughput -brokers 1 -rf 1 -nosync
-//	go run ./cmd/bench -mode latency
-//	go run ./cmd/bench -mode failover
-//	go run ./cmd/bench -mode rebalance -partitions 6
-//
-// Modes (metrics from the proposal):
-//
-//	throughput  messages/s committed with AcksAll
-//	latency     p50 and p99 time from Send until a consumer has the message
-//	failover    time from killing a leader until writes succeed again
-//	rebalance   time from a group member joining, leaving, or crashing
-//	            until every partition is being read again
-//
-// Remote mode: with -controller host:port, throughput and latency run over
-// real TCP against a cluster already started with cmd/controller and
-// cmd/broker (on separate machines, for the scaling results; see
-// scripts/bench-cluster.sh). Each run uses a fresh topic. -brokers and
-// -nosync then only label the output and must match how the servers were
-// started. Failover and rebalance stay in-process, because they kill and
-// start nodes on demand.
-//
-//	go run ./cmd/bench -controller ghc51.ghc.andrew.cmu.edu:19000 \
-//	    -mode throughput -brokers 3 -rf 3 -out results.csv
-//
-// -out appends one CSV row per run (and one for the median) for
-// scripts/plot_bench.py.
+// Command bench measures MiniKafka performance on an in-process cluster (real disks and fsync, simulated network).
 package main
 
 import (
@@ -84,7 +54,7 @@ func main() {
 	fmt.Printf("mode=%s brokers=%d rf=%d partitions=%d fsync=%v runs=%d (%s)\n",
 		*mode, *brokers, *rf, *partitions, !*noSync, *runs, where)
 
-	var results [][]float64 // one slice of numbers per run
+	var results [][]float64
 	for i := 0; i < *runs; i++ {
 		var res []float64
 		if *remote != "" {
@@ -109,7 +79,6 @@ func main() {
 }
 
 // csvHeader is the -out format: one row per run plus a "median" row.
-// value2 is only used by latency (p99) and rebalance (leave, crash).
 var csvHeader = []string{"setup", "mode", "brokers", "rf", "partitions", "fsync", "run", "value1", "value2", "value3"}
 
 func record(run string, res []float64) {
@@ -146,8 +115,7 @@ func record(run string, res []float64) {
 	}
 }
 
-// runRemote runs one benchmark against the cluster at -controller, on a
-// fresh topic so runs don't see each other's data.
+// runRemote runs one benchmark against the cluster at -controller, on a fresh topic so runs don't see each other's data.
 func runRemote(i int) []float64 {
 	cl := client.New(client.Config{
 		Controller: *remote,
@@ -170,8 +138,7 @@ func runRemote(i int) []float64 {
 	}
 }
 
-// waitRemoteStable waits until every partition of the topic has a leader
-// and a full ISR, as seen by the controller.
+// waitRemoteStable waits until every partition of the topic has a leader and a full ISR, as seen by the controller.
 func waitRemoteStable(cl *client.Client, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -183,7 +150,6 @@ func waitRemoteStable(cl *client.Client, timeout time.Duration) error {
 			}
 		}
 		if ok {
-			// Give leaders a moment to learn their role from a heartbeat.
 			time.Sleep(500 * time.Millisecond)
 			return nil
 		}
@@ -194,8 +160,7 @@ func waitRemoteStable(cl *client.Client, timeout time.Duration) error {
 	}
 }
 
-// runOnce starts a fresh cluster, runs the chosen benchmark, and tears the
-// cluster down.
+// runOnce starts a fresh cluster, runs the chosen benchmark, and tears the cluster down.
 func runOnce() []float64 {
 	dir, err := os.MkdirTemp("", "minikafka-bench-*")
 	if err != nil {
@@ -254,8 +219,7 @@ func format(res []float64) string {
 	}
 }
 
-// throughput: producers send batches with AcksAll for -duration; the
-// result is committed messages per second.
+// throughput: producers send batches with AcksAll for -duration; the result is committed messages per second.
 func throughput(cl *client.Client) float64 {
 	var sent atomic.Int64
 	deadline := time.Now().Add(*duration)
@@ -284,15 +248,13 @@ func throughput(cl *client.Client) float64 {
 	return float64(sent.Load()) / time.Since(start).Seconds()
 }
 
-// latency: one producer sends one message every millisecond, each carrying
-// its send time; a consumer on the same partition measures how long each
-// took to reach it. Returns p50 and p99 in milliseconds.
+// latency: one producer sends one message every millisecond, each carrying its send time; a consumer on the same partition measures how long each took to reach it.
 func latency(cl *client.Client) (float64, float64) {
 	var mu sync.Mutex
 	var samples []float64
 	done := make(chan struct{})
 
-	go func() { // consumer
+	go func() {
 		k := cl.NewConsumer(topic, 0, 0)
 		k.MaxWait = 10 * time.Millisecond
 		for {
@@ -325,7 +287,7 @@ func latency(cl *client.Client) (float64, float64) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(200 * time.Millisecond) // let the consumer catch the last ones
+	time.Sleep(200 * time.Millisecond)
 	close(done)
 
 	mu.Lock()
@@ -333,15 +295,14 @@ func latency(cl *client.Client) (float64, float64) {
 	return percentile(samples, 50), percentile(samples, 99)
 }
 
-// failover: keep sending one message at a time to partition 0, kill its
-// leader, and measure how long until a send succeeds again (ms).
+// failover: keep sending one message at a time to partition 0, kill its leader, and measure how long until a send succeeds again (ms).
 func failover(c *cluster.Cluster, cl *client.Client) float64 {
 	p := cl.NewProducer(broker.AcksAll)
 	send := func() error {
 		_, err := p.SendBatch(topic, 0, []client.Message{{Value: make([]byte, *size)}})
 		return err
 	}
-	for i := 0; i < 50; i++ { // warm up
+	for i := 0; i < 50; i++ {
 		if err := send(); err != nil {
 			log.Fatal(err)
 		}
@@ -352,7 +313,6 @@ func failover(c *cluster.Cluster, cl *client.Client) float64 {
 	}
 	killed := time.Now()
 	c.KillBroker(st.Leader)
-	// The client retries internally, so this one call spans the outage.
 	if err := send(); err != nil {
 		log.Fatalf("no recovery: %v", err)
 	}

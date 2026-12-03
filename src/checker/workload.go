@@ -12,48 +12,34 @@ import (
 	"minikafka/storage"
 )
 
-// Workload is a set of writers (and optionally live consumers) running
-// against one topic, recording everything into a History.
-//
-// Writer i sends "w<i>-<seq>" with key "w<i>", one message at a time, so
-// all of a writer's messages go to one partition and its order can be
-// checked.
-//
-// With GroupMembers > 0, that many consumer-group members also consume
-// the topic. Each loops: Poll, record the records as processed, Commit
-// (and record the commit). So a member commits only what it has
-// processed, which is what makes the group at-least-once.
+// Workload is a set of writers (and optionally live consumers) running against one topic, recording everything into a History.
 type Workload struct {
-	Client  *client.Client
-	Topic   string
-	Writers int
-	Acks    broker.Acks
-	// Idempotent makes the writers idempotent producers (Acks is then
-	// always AcksAll). Set Hist.ExactlyOnce too, to check for duplicates.
+	Client     *client.Client
+	Topic      string
+	Writers    int
+	Acks       broker.Acks
 	Idempotent bool
-	Consumers  bool          // also read every partition during the run
-	Pause      time.Duration // wait between one writer's sends (0 = none)
+	Consumers  bool
+	Pause      time.Duration
 	Hist       *History
 
 	Group        string
 	GroupMembers int
 	GroupConfig  client.GroupConfig
-	// MemberClient, if set, gives member i its own client (for example
-	// with its own network name, so a test can cut it off). Default Client.
 	MemberClient func(i int) *client.Client
 
-	duplicates atomic.Int64 // retries the leaders recognised, summed over writers
+	duplicates atomic.Int64
 
 	partitions int32
 	slots      []*writerSlot
-	nextWriter atomic.Int64   // writer IDs for producers started after a crash
-	abandoned  sync.WaitGroup // sends left running by crashed producers
+	nextWriter atomic.Int64
+	abandoned  sync.WaitGroup
 
 	stop        chan struct{}
 	stopWriters chan struct{}
 	writersOnce sync.Once
-	wg          sync.WaitGroup // everyone
-	writerWG    sync.WaitGroup // writers only
+	wg          sync.WaitGroup
+	writerWG    sync.WaitGroup
 	members     []*memberCtl
 }
 
@@ -101,28 +87,21 @@ func (w *Workload) Start() error {
 	return nil
 }
 
-// Stop tells everyone to finish and waits for them. A send in progress is
-// allowed to finish (or give up) and is recorded.
+// Stop tells everyone to finish and waits for them.
 func (w *Workload) Stop() {
 	w.StopWriters()
 	close(w.stop)
 	w.wg.Wait()
 }
 
-// StopWriters stops only the writers (consumers keep going, e.g. to
-// drain the topic) and waits for them, including any send a crashed
-// writer left running.
+// StopWriters stops only the writers (consumers keep going, e.g.
 func (w *Workload) StopWriters() {
 	w.writersOnce.Do(func() { close(w.stopWriters) })
 	w.writerWG.Wait()
 	w.abandoned.Wait()
 }
 
-// CrashWriter crashes the producer in writer slot i, as if its process
-// died: a send in progress is abandoned (it may still land, and is
-// recorded as not acked) and the producer is never used again. A fresh
-// producer with a new writer ID (and, if idempotent, a new producer ID)
-// takes over the slot, like a restarted process. It returns at once.
+// CrashWriter crashes the producer in writer slot i, as if its process died: a send in progress is abandoned (it may still land, and is recorded as not acked) and the producer is never used again.
 func (w *Workload) CrashWriter(i int) {
 	s := w.slots[i]
 	s.mu.Lock()
@@ -134,10 +113,7 @@ func (w *Workload) CrashWriter(i int) {
 	}
 }
 
-// CrashMember makes group member i crash right after it next finishes
-// processing a batch, before committing it, and waits for that. It
-// doesn't leave the group; the coordinator only notices when its session
-// expires.
+// CrashMember makes group member i crash right after it next finishes processing a batch, before committing it, and waits for that.
 func (w *Workload) CrashMember(i int) {
 	m := w.members[i]
 	m.crashOnce.Do(func() { close(m.crash) })
@@ -153,8 +129,7 @@ func (w *Workload) writersStopped() bool {
 	}
 }
 
-// Duplicates returns how many retries the leaders recognised as already
-// written (idempotent writers only). Call it after Stop.
+// Duplicates returns how many retries the leaders recognised as already written (idempotent writers only).
 func (w *Workload) Duplicates() int64 { return w.duplicates.Load() }
 
 func (w *Workload) stopped() bool {
@@ -166,8 +141,7 @@ func (w *Workload) stopped() bool {
 	}
 }
 
-// writerSlot runs writers in slot i until the writers stop. The first one
-// has writer ID i; each crash starts a new one with a fresh ID.
+// writerSlot runs writers in slot i until the writers stop.
 func (w *Workload) writerSlot(i int, s *writerSlot) {
 	defer w.wg.Done()
 	defer w.writerWG.Done()
@@ -186,8 +160,7 @@ func (w *Workload) writerSlot(i int, s *writerSlot) {
 	}
 }
 
-// writer sends w<id>-0, w<id>-1, ... until the writers stop (it returns
-// false) or crash is closed (it returns true).
+// writer sends w<id>-0, w<id>-1, ...
 func (w *Workload) writer(id int, crash <-chan struct{}) bool {
 	p := w.Client.NewProducer(w.Acks)
 	acks := w.Acks
@@ -217,7 +190,6 @@ func (w *Workload) writer(id int, crash <-chan struct{}) bool {
 				Acks: acks, Acked: r.err == nil, Offset: r.off,
 			})
 		case <-crash:
-			// The process died mid-send: nobody learns the outcome.
 			w.Hist.RecordSend(Send{Writer: id, Seq: seq, Partition: part, Value: value, Acks: acks})
 			return true
 		}
@@ -235,8 +207,7 @@ func (w *Workload) writer(id int, crash <-chan struct{}) bool {
 	return false
 }
 
-// member runs consumer-group member i until Stop (then it leaves the
-// group) or CrashMember (then it just stops).
+// member runs consumer-group member i until Stop (then it leaves the group) or CrashMember (then it just stops).
 func (w *Workload) member(i int, ctl *memberCtl) {
 	defer w.wg.Done()
 	defer close(ctl.done)
@@ -265,11 +236,9 @@ func (w *Workload) member(i int, ctl *memberCtl) {
 		}
 		select {
 		case <-ctl.crash:
-			return // processed, never committed
+			return
 		default:
 		}
-		// Commit even after a failed Poll: what was processed is still
-		// processed. A member that was replaced gets its commit rejected.
 		gen, offsets := g.Generation(), g.Positions()
 		start := w.Hist.BeginCommit()
 		err := g.Commit()
@@ -295,14 +264,13 @@ func (w *Workload) consumer(partition int32) {
 	for !w.stopped() {
 		recs, err := k.Poll()
 		if err != nil {
-			continue // the cluster may be mid-failover; just try again
+			continue
 		}
 		w.Hist.RecordRead(partition, recs)
 	}
 }
 
-// ReadFinal reads every committed record of every partition of topic. Call
-// it after the workload has stopped and the cluster has settled.
+// ReadFinal reads every committed record of every partition of topic.
 func ReadFinal(cl *client.Client, topic string) (map[int32][]storage.Record, error) {
 	n, err := cl.Partitions(topic)
 	if err != nil {
@@ -318,7 +286,7 @@ func ReadFinal(cl *client.Client, topic string) (map[int32][]storage.Record, err
 				return nil, fmt.Errorf("partition %d: %w", p, err)
 			}
 			if len(recs) == 0 {
-				empty++ // nothing new: after a few of these we're at the end
+				empty++
 				continue
 			}
 			empty = 0

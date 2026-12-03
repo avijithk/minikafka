@@ -9,8 +9,7 @@ import (
 	"minikafka/client"
 )
 
-// benchMember is a consumer-group member that polls and commits in a
-// loop and publishes what it owns and reads.
+// benchMember is a consumer-group member that polls and commits in a loop and publishes what it owns and reads.
 type benchMember struct {
 	g    *client.GroupConsumer
 	stop chan struct{}
@@ -19,7 +18,7 @@ type benchMember struct {
 	mu      sync.Mutex
 	gen     int32
 	owned   []int32
-	readGen map[int32]int32 // partition -> latest generation it was read in
+	readGen map[int32]int32
 }
 
 func startBenchMember(cl *client.Client) *benchMember {
@@ -66,9 +65,7 @@ func (m *benchMember) halt() {
 	<-m.done
 }
 
-// settled reports the generation if all members are in the same one,
-// newer than after, own every partition exactly once between them, and
-// have each read from every partition they own in that generation.
+// settled reports the generation if all members are in the same one, newer than after, own every partition exactly once between them, and have each read from every partition they own in that generation.
 func settled(ms []*benchMember, after int32) (int32, bool) {
 	gen := int32(-1)
 	owner := make(map[int32]bool)
@@ -94,8 +91,7 @@ func settled(ms []*benchMember, after int32) (int32, bool) {
 	return gen, len(owner) == *partitions
 }
 
-// waitSettled waits until settled and returns the generation and the
-// time it took.
+// waitSettled waits until settled and returns the generation and the time it took.
 func waitSettled(ms []*benchMember, after int32, start time.Time) (int32, float64) {
 	for deadline := start.Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		if gen, ok := settled(ms, after); ok {
@@ -106,11 +102,7 @@ func waitSettled(ms []*benchMember, after int32, start time.Time) (int32, float6
 	return 0, 0
 }
 
-// rebalance measures three rebalances on a group under a steady trickle
-// of writes to every partition: a member joining, a member leaving
-// (Close), and a member crashing (detected only by its session timing
-// out). Each time is from the event until every partition is being read
-// by its owner in the new generation. Returns ms for join, leave, crash.
+// rebalance measures three rebalances on a group under a steady trickle of writes to every partition: a member joining, a member leaving (Close), and a member crashing (detected only by its session timing out).
 func rebalance(cl *client.Client) []float64 {
 	if *members < 2 {
 		log.Fatal("rebalance needs -members >= 2")

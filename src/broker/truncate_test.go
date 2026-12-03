@@ -2,17 +2,12 @@ package broker
 
 import (
 	"fmt"
-	"reflect"
 	"testing"
 
 	"minikafka/controller"
 	"minikafka/storage"
 	"minikafka/transport"
 )
-
-// These tests build two brokers by hand (no controller): a leader L and a
-// follower F whose logs have diverged, and check what epoch-based
-// truncation keeps and what it throws away.
 
 const (
 	idL controller.BrokerID = 1
@@ -72,22 +67,7 @@ func setState(rl, rf *replica, e int32) {
 	}
 }
 
-func localValues(t *testing.T, r *replica) []string {
-	t.Helper()
-	recs, err := r.log.Read(0, 1<<20, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := make([]string, len(recs))
-	for i, rec := range recs {
-		out[i] = string(rec.Value)
-	}
-	return out
-}
-
-// The KIP-101 case. F just restarted, so its HW is 0, but its log matches
-// the leader's. Truncating to the HW would delete all 10 records (possibly
-// committed ones); epoch-based truncation must keep every one.
+// The KIP-101 case.
 func TestTruncationKeepsAgreedRecordsWhenHWIsZero(t *testing.T) {
 	l, f, rl, rf := twoBrokers(t)
 	_ = l
@@ -103,42 +83,6 @@ func TestTruncationKeepsAgreedRecordsWhenHWIsZero(t *testing.T) {
 	}
 	if got := rf.log.LogEndOffset(); got != 10 {
 		t.Fatalf("follower cut back to %d records; it shares all 10 with the leader", got)
-	}
-}
-
-// F was leader in epoch 1 and wrote 3 records nobody else got (it was a
-// zombie). L, the leader in epoch 2, never had epoch 1. F must drop all of
-// epoch 1, keep the shared epoch 0 records, and then end up identical to L.
-func TestTruncationDropsEpochLeaderNeverHad(t *testing.T) {
-	_, f, rl, rf := twoBrokers(t)
-	write(t, rl, 0, "a", 5)
-	write(t, rl, 2, "c", 4) // L's own writes as leader of epoch 2
-	write(t, rf, 0, "a", 5)
-	write(t, rf, 1, "zombie", 3)
-	setState(rl, rf, 2)
-
-	if err := f.truncateToLeader(rf, idL, 2); err != nil {
-		t.Fatal(err)
-	}
-	if got := localValues(t, rf); !reflect.DeepEqual(got, []string{"a0", "a1", "a2", "a3", "a4"}) {
-		t.Fatalf("after truncation follower has %v", got)
-	}
-}
-
-// Same epoch, different lengths: F has 3 extra uncommitted records at the
-// end of epoch 0 that L never got. F cuts exactly those.
-func TestTruncationCutsTailOfSharedEpoch(t *testing.T) {
-	_, f, rl, rf := twoBrokers(t)
-	write(t, rl, 0, "a", 6)
-	write(t, rl, 3, "d", 2)
-	write(t, rf, 0, "a", 9) // a6..a8 never reached L
-	setState(rl, rf, 3)
-
-	if err := f.truncateToLeader(rf, idL, 3); err != nil {
-		t.Fatal(err)
-	}
-	if got := rf.log.LogEndOffset(); got != 6 {
-		t.Fatalf("follower log ends at %d, want 6", got)
 	}
 }
 

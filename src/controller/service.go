@@ -1,12 +1,9 @@
 package controller
 
-// ServiceName is the name the controller is served under. Calls look like
-// "Controller.Heartbeat".
+// ServiceName is the name the controller is served under.
 const ServiceName = "Controller"
 
-// Service exposes a Controller over transport (net/rpc). Every reply has an
-// Err field instead of returning a Go error, because net/rpc would turn the
-// ErrCode into a plain string.
+// Service exposes a Controller over transport (net/rpc).
 type Service struct {
 	c *Controller
 }
@@ -69,8 +66,7 @@ func (s *Service) AllocateProducerID(req *AllocateProducerIDRequest, reply *Allo
 	return nil
 }
 
-// toCode turns an error from the Controller into an ErrCode. Every error
-// the Controller returns is already an ErrCode.
+// toCode turns an error from the Controller into an ErrCode.
 func toCode(err error) ErrCode {
 	if err == nil {
 		return OK

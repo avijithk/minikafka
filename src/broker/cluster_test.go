@@ -16,8 +16,7 @@ import (
 	"minikafka/transport"
 )
 
-// Timing used by every cluster test. Short enough that failover tests run
-// in seconds, long enough that -race doesn't cause spurious fencing.
+// Timing used by every cluster test.
 const (
 	testHeartbeat = 50 * time.Millisecond
 	testSession   = 1 * time.Second
@@ -26,8 +25,7 @@ const (
 	waitLong      = 15 * time.Second
 )
 
-// cluster is a controller and n brokers on one SimNet. Node names:
-// "controller", "b1".."bn", and "client" for test clients.
+// cluster is a controller and n brokers on one SimNet.
 type cluster struct {
 	t       *testing.T
 	net     *transport.SimNet
@@ -38,7 +36,7 @@ type cluster struct {
 
 	mu      sync.Mutex
 	brokers map[controller.BrokerID]*Broker
-	logs    []string // every broker's debug log lines, in order
+	logs    []string
 }
 
 func brokerName(id controller.BrokerID) string { return fmt.Sprintf("b%d", id) }
@@ -112,8 +110,7 @@ func (c *cluster) start(id controller.BrokerID) *Broker {
 	return b
 }
 
-// waitReady waits until every running broker has registered, so the
-// controller won't treat its first heartbeat as a restart later.
+// waitReady waits until every running broker has registered, so the controller won't treat its first heartbeat as a restart later.
 func (c *cluster) waitReady() {
 	c.t.Helper()
 	c.waitFor("brokers to register", func() bool {
@@ -128,8 +125,7 @@ func (c *cluster) waitReady() {
 	})
 }
 
-// crash kills broker id: it disappears from the network and loses all
-// in-memory state. Only its fsynced logs survive.
+// crash kills broker id: it disappears from the network and loses all in-memory state.
 func (c *cluster) crash(id controller.BrokerID) {
 	c.net.Kill(brokerName(id))
 	c.mu.Lock()
@@ -180,8 +176,6 @@ func (c *cluster) createTopic(name string, partitions, rf int32) []controller.Pa
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	// Wait until every replica has the partition's state, so the first
-	// produce works and tests can rely on the returned leader.
 	for _, p := range resp.Partitions {
 		p := p
 		c.waitFor(fmt.Sprintf("replicas of %s-%d to learn their roles", name, p.Partition), func() bool {
@@ -243,9 +237,7 @@ func (c *cluster) produceTo(id controller.BrokerID, topic string, p int32, acks 
 	return reply, err
 }
 
-// send sends recs to the current leader, following leader changes and
-// retrying, until the reply is one of done. Plain records can duplicate if
-// a reply is lost, so tests that use plain records avoid lossy faults.
+// send sends recs to the current leader, following leader changes and retrying, until the reply is one of done.
 func (c *cluster) send(topic string, p int32, acks Acks, recs []ProduceRecord, done ...ErrCode) ProduceReply {
 	c.t.Helper()
 	var reply ProduceReply
@@ -274,8 +266,7 @@ func (c *cluster) cut(id controller.BrokerID, others ...controller.BrokerID) {
 	}
 }
 
-// verify waits until every replica has n committed records, checks they
-// agree, and checks a consumer reads exactly prefix-0 .. prefix-(n-1).
+// verify waits until every replica has n committed records, checks they agree, and checks a consumer reads exactly prefix-0 ..
 func (c *cluster) verify(topic string, p int32, prefix string, n int) {
 	c.t.Helper()
 	c.waitHW(topic, p, int64(n))
@@ -314,9 +305,7 @@ func (c *cluster) consume(topic string, p int32) []storage.Record {
 	}
 }
 
-// checkAgreement verifies property 2: below the leader's HW, every replica
-// that has the offset holds exactly the same record. With requireAll, every
-// replica must hold everything below the HW.
+// checkAgreement verifies property 2: below the leader's HW, every replica that has the offset holds exactly the same record.
 func (c *cluster) checkAgreement(topic string, p int32, requireAll bool) {
 	c.t.Helper()
 	st := c.partition(topic, p)
@@ -355,8 +344,7 @@ func sameRecord(a, b storage.Record) bool {
 		a.ProducerID == b.ProducerID && a.Sequence == b.Sequence
 }
 
-// checkValues checks that recs are exactly prefix-0, prefix-1, ... in order
-// with offsets 0, 1, 2, ... (properties 1 and 3).
+// checkValues checks that recs are exactly prefix-0, prefix-1, ...
 func checkValues(t *testing.T, recs []storage.Record, prefix string, n int) {
 	t.Helper()
 	if len(recs) != n {

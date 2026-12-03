@@ -18,23 +18,7 @@ import (
 	"minikafka/transport"
 )
 
-// Test 10: many random runs that mix every fault from tests 1–9, plus
-// producer crashes. [Properties 1–10]
-//
-// Each run's seed decides everything random about it: the setup
-// (partitions, writers, idempotent or not, a consumer group or not), the
-// sequence of faults, and the SimNet message faults. A failing run logs
-// its seed; replay it with
-//
-//	MK_SEED=<seed> go test -run TestRandomFaultMix ./faulttest -v
-//
-// By default a handful of seeds run so `go test ./...` stays quick. For
-// the full test:
-//
-//	MK_RUNS=500 go test -run TestRandomFaultMix ./faulttest -timeout 2h
-//
-// MK_SEED_BASE moves the window of seeds (default 1, so seeds 1..MK_RUNS).
-// Set MK_SEED_LOG to a file to append one "seed result" line per run.
+// Test 10: many random runs that mix every fault from tests 1–9, plus producer crashes.
 func TestRandomFaultMix(t *testing.T) {
 	var seeds []int64
 	if s := os.Getenv("MK_SEED"); s != "" {
@@ -91,8 +75,8 @@ type randomSetup struct {
 	partitions int32
 	writers    int
 	idempotent bool
-	acks       broker.Acks // AcksAll, or AcksLeader for non-idempotent writers
-	groups     int         // consumer-group members; 0 = no group
+	acks       broker.Acks
+	groups     int
 }
 
 func (s randomSetup) String() string {
@@ -112,9 +96,6 @@ func runRandomMix(t *testing.T, seed int64) {
 		idempotent: rng.Intn(2) == 0,
 		acks:       broker.AcksAll,
 	}
-	// Acks=Leader writes leave records above the HW that a failover can
-	// throw away, which is what catches a consumer reading uncommitted
-	// data. (The checker only holds Acks=All writes to durability.)
 	if !setup.idempotent && rng.Intn(2) == 0 {
 		setup.acks = broker.AcksLeader
 	}
@@ -160,8 +141,6 @@ func runRandomMix(t *testing.T, seed int64) {
 	f.repair()
 
 	if setup.groups > 0 {
-		// Let the surviving members drain the topic, then check
-		// at-least-once processing too.
 		h.work.StopWriters()
 		if err := h.c.WaitStable(h.topic, 15*time.Second); err != nil {
 			t.Fatal(err)
@@ -184,8 +163,7 @@ func runRandomMix(t *testing.T, seed int64) {
 	}
 }
 
-// faultInjector applies one random fault per step and remembers what it
-// broke so repair can undo it.
+// faultInjector applies one random fault per step and remembers what it broke so repair can undo it.
 type faultInjector struct {
 	t     *testing.T
 	h     *harness
@@ -219,7 +197,7 @@ func (f *faultInjector) pickBroker(ids []controller.BrokerID) controller.BrokerI
 func (f *faultInjector) step() {
 	c := f.h.c
 	switch f.rng.Intn(11) {
-	case 0, 1: // crash a broker (tests 1, 2, 8): a leader half the time
+	case 0, 1:
 		live := f.brokers(true)
 		if len(live) == 0 {
 			f.restartBroker()
@@ -233,13 +211,13 @@ func (f *faultInjector) step() {
 		}
 		c.KillBroker(id)
 		f.note("kill b%d", id)
-	case 2, 3: // restart a dead broker
+	case 2, 3:
 		f.restartBroker()
-	case 4: // cut a broker off from everyone: a zombie if it leads (test 3)
+	case 4:
 		id := f.pickBroker(c.BrokerIDs())
 		c.Net.Isolate(cluster.BrokerAddr(id))
 		f.note("isolate b%d", id)
-	case 5: // cut a link: broker-broker (followers lag, test 6) or broker-controller
+	case 5:
 		ids := c.BrokerIDs()
 		a := f.pickBroker(ids)
 		other := cluster.ControllerAddr
@@ -252,10 +230,10 @@ func (f *faultInjector) step() {
 		}
 		c.Net.Cut(cluster.BrokerAddr(a), other)
 		f.note("cut b%d-%s", a, other)
-	case 6: // heal every cut and isolation
+	case 6:
 		c.Heal()
 		f.note("heal")
-	case 7: // message faults (tests 4, 5): sometimes broker links only
+	case 7:
 		faults := transport.Faults{
 			DropRequest: f.rng.Float64() * 0.1,
 			DropReply:   f.rng.Float64() * 0.1,
@@ -272,7 +250,7 @@ func (f *faultInjector) step() {
 		}
 		c.Net.SetFaults(faults)
 		f.note("message faults on %s", scope)
-	case 8: // controller down or back up (test 9)
+	case 8:
 		if f.controllerDown {
 			if err := c.StartController(); err != nil {
 				f.t.Fatal(err)
@@ -284,19 +262,17 @@ func (f *faultInjector) step() {
 			f.controllerDown = true
 			f.note("kill controller")
 		}
-	case 9: // crash a producer
+	case 9:
 		i := f.rng.Intn(f.setup.writers)
 		f.h.work.CrashWriter(i)
 		f.note("crash producer %d", i)
-	case 10: // crash or cut off a group member (test 7)
+	case 10:
 		if f.setup.groups == 0 {
 			return
 		}
 		i := f.rng.Intn(f.setup.groups)
 		if f.rng.Intn(2) == 0 && f.crashedMembers < f.setup.groups-1 {
 			f.crashedMembers++
-			// CrashMember waits for the member's next batch; don't
-			// hold up the fault schedule for it.
 			go f.h.work.CrashMember(i)
 			f.note("crash member %d", i)
 		} else {
@@ -318,8 +294,7 @@ func (f *faultInjector) restartBroker() {
 	f.note("restart b%d", id)
 }
 
-// repair undoes the faults that finish doesn't: message faults, network
-// cuts and a dead controller. finish restarts the brokers.
+// repair undoes the faults that finish doesn't: message faults, network cuts and a dead controller.
 func (f *faultInjector) repair() {
 	f.h.c.Net.SetFaults(transport.Faults{})
 	f.h.c.Heal()

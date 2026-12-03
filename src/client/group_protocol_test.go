@@ -10,8 +10,7 @@ import (
 	"minikafka/transport"
 )
 
-// rawGroup talks the group protocol directly to the coordinator, so tests
-// can create situations a well-behaved GroupConsumer avoids.
+// rawGroup talks the group protocol directly to the coordinator, so tests can create situations a well-behaved GroupConsumer avoids.
 type rawGroup struct {
 	t      *testing.T
 	caller transport.Caller
@@ -23,7 +22,6 @@ type rawGroup struct {
 
 func newRawGroup(t *testing.T, c *cluster.Cluster, cl *client.Client, group, topic string, partitions int32) *rawGroup {
 	t.Helper()
-	// Let a real consumer create the offsets topic, then leave.
 	g := cl.NewGroupConsumer("setup-"+group, fastGroup)
 	g.Subscribe(topic)
 	if _, err := g.Poll(); err != nil {
@@ -70,8 +68,7 @@ func (r *rawGroup) sync(member string) broker.SyncGroupReply {
 	return reply
 }
 
-// syncAll polls SyncGroup for every member until all have their
-// assignment in one generation.
+// syncAll polls SyncGroup for every member until all have their assignment in one generation.
 func (r *rawGroup) syncAll(members ...string) map[string]broker.SyncGroupReply {
 	r.t.Helper()
 	out := make(map[string]broker.SyncGroupReply)
@@ -115,9 +112,7 @@ func (r *rawGroup) fetch(tp broker.TopicPartition) int64 {
 	return reply.Offsets[0]
 }
 
-// Property 8: a commit from an earlier generation is rejected even when
-// the member is still in the group, and a member can only commit the
-// partitions it owns in the current generation.
+// Property 8: a commit from an earlier generation is rejected even when the member is still in the group, and a member can only commit the partitions it owns in the current generation.
 func TestGroupProtocolFencesCommits(t *testing.T) {
 	c, cl := setup(t)
 	createTopic(t, c, cl, "t", 2)
@@ -133,7 +128,6 @@ func TestGroupProtocolFencesCommits(t *testing.T) {
 		t.Fatalf("valid commit: %v", code)
 	}
 
-	// b joins; both are in the next generation, one partition each.
 	r.join("b")
 	r.join("a")
 	second := r.syncAll("a", "b")
@@ -142,20 +136,16 @@ func TestGroupProtocolFencesCommits(t *testing.T) {
 		t.Fatalf("second generation: %+v", second)
 	}
 
-	// a, still a member, commits with its old generation: rejected.
 	if code := r.commit("a", first.Generation, second["a"].Assignment[0], 9); code != broker.ErrIllegalGeneration {
 		t.Fatalf("commit from old generation: got %v, want ErrIllegalGeneration", code)
 	}
-	// a commits b's partition in the current generation: rejected.
 	bp := second["b"].Assignment[0]
 	if code := r.commit("a", gen, bp, 9); code != broker.ErrNotAssigned {
 		t.Fatalf("commit of another member's partition: got %v, want ErrNotAssigned", code)
 	}
-	// Neither moved the offset.
 	if got := r.fetch(bp); got == 9 {
 		t.Fatalf("rejected commit moved %v to 9", bp)
 	}
-	// The owner can commit it.
 	if code := r.commit("b", gen, bp, 7); code != broker.OK {
 		t.Fatalf("owner's commit: %v", code)
 	}

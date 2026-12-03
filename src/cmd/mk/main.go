@@ -1,12 +1,4 @@
 // Command mk is a small command-line client for a MiniKafka cluster.
-//
-//	mk create   TOPIC PARTITIONS REPLICATION
-//	mk describe TOPIC
-//	mk produce  TOPIC            (one message per line of stdin)
-//	mk consume  TOPIC PARTITION  (prints committed messages; Ctrl-C to stop)
-//
-// Flags (before the command): -controller host:port, -acks all|leader,
-// -key K (key for every produced message), -from N (consume start offset).
 package main
 
 import (

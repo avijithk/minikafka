@@ -7,13 +7,11 @@ import (
 	"minikafka/storage"
 )
 
-// An AcksLeader write lost in a failover lets the writer's next message
-// land at the same offset. That isn't an order violation, but the same
-// thing with AcksAll writes still is.
+// An AcksLeader write lost in a failover lets the writer's next message land at the same offset.
 func TestLostAcksLeaderWriteIsNotReorder(t *testing.T) {
 	var h History
-	h.RecordSend(Send{Writer: 0, Seq: 0, Value: "a", Acks: broker.AcksLeader, Acked: true, Offset: 0}) // lost
-	h.RecordSend(Send{Writer: 0, Seq: 1, Value: "b", Acks: broker.AcksLeader, Acked: true, Offset: 0}) // took its offset
+	h.RecordSend(Send{Writer: 0, Seq: 0, Value: "a", Acks: broker.AcksLeader, Acked: true, Offset: 0})
+	h.RecordSend(Send{Writer: 0, Seq: 1, Value: "b", Acks: broker.AcksLeader, Acked: true, Offset: 0})
 	if rep := h.Check(map[int32][]storage.Record{0: log("b")}); !rep.OK() {
 		t.Fatalf("AcksLeader loss flagged: %s", rep)
 	}

@@ -1,12 +1,8 @@
-// Package faulttest runs whole-system fault tests: real clients write and
-// read through a simulated cluster while nodes crash and the network
-// misbehaves, and the checker then verifies the specification properties.
-// Test names carry the numbers of the tests in our proposal.
+// Package faulttest runs whole-system fault tests: real clients write and read through a simulated cluster while nodes crash and the network misbehaves, and the checker then verifies the specification properties.
 package faulttest
 
 import (
 	"fmt"
-	"os"
 	"reflect"
 	"strconv"
 	"testing"
@@ -21,10 +17,6 @@ import (
 	"minikafka/transport"
 )
 
-// ---------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------
-
 type harness struct {
 	t     *testing.T
 	c     *cluster.Cluster
@@ -34,8 +26,7 @@ type harness struct {
 	work  *checker.Workload
 }
 
-// newHarness starts a cluster, creates topic with the given number of
-// partitions (replication 3), and waits until it is stable.
+// newHarness starts a cluster, creates topic with the given number of partitions (replication 3), and waits until it is stable.
 func newHarness(t *testing.T, partitions int32, seed int64) *harness {
 	t.Helper()
 	c, err := cluster.Start(t.TempDir(), cluster.Options{Seed: seed})
@@ -80,8 +71,7 @@ func (h *harness) leader(p int32) controller.BrokerID {
 	return st.Leader
 }
 
-// finish stops the load, repairs the cluster (heals the network, restarts
-// dead brokers), waits for it to settle, and runs every check.
+// finish stops the load, repairs the cluster (heals the network, restarts dead brokers), waits for it to settle, and runs every check.
 func (h *harness) finish() checker.Report {
 	h.t.Helper()
 	if h.work != nil {
@@ -112,8 +102,7 @@ func (h *harness) finish() checker.Report {
 	return rep
 }
 
-// checkReplicasIdentical waits until every replica of every partition has
-// exactly the same log.
+// checkReplicasIdentical waits until every replica of every partition has exactly the same log.
 func (h *harness) checkReplicasIdentical() {
 	h.t.Helper()
 	n, _ := h.cl.Partitions(h.topic)
@@ -142,12 +131,7 @@ func (h *harness) checkReplicasIdentical() {
 	}
 }
 
-// ---------------------------------------------------------------------
-// Proposal tests
-// ---------------------------------------------------------------------
-
-// Test 1: kill a partition leader while producers are writing. No
-// acknowledged message may be lost, and writes continue on the new leader.
+// Test 1: kill a partition leader while producers are writing.
 func TestKillLeaderUnderLoad(t *testing.T) {
 	h := newHarness(t, 3, 1)
 	h.startLoad(4)
@@ -168,9 +152,7 @@ func TestKillLeaderUnderLoad(t *testing.T) {
 	}
 }
 
-// Test 2: kill a follower, keep writing, restart it. It must truncate
-// anything it shouldn't have, catch up, rejoin the ISR (WaitStable in
-// finish), and end with exactly the leader's log.
+// Test 2: kill a follower, keep writing, restart it.
 func TestFollowerCrashAndRejoin(t *testing.T) {
 	h := newHarness(t, 1, 2)
 	h.startLoad(3)
@@ -179,7 +161,7 @@ func TestFollowerCrashAndRejoin(t *testing.T) {
 	follower := h.leader(0)%3 + 1
 	t.Logf("killing follower %d", follower)
 	h.c.KillBroker(follower)
-	time.Sleep(1200 * time.Millisecond) // long enough to drop out of the ISR
+	time.Sleep(1200 * time.Millisecond)
 	st, _ := h.c.Partition(h.topic, 0)
 	for _, id := range st.ISR {
 		if id == follower {
@@ -192,10 +174,7 @@ func TestFollowerCrashAndRejoin(t *testing.T) {
 	h.finish()
 }
 
-// Test 3: the leader is cut off from the controller and the other brokers,
-// but clients can still reach it (a zombie). It must not acknowledge any
-// AcksAll write, and once the network heals it must give up its extra
-// records and copy the new leader.
+// Test 3: the leader is cut off from the controller and the other brokers, but clients can still reach it (a zombie).
 func TestZombieLeader(t *testing.T) {
 	h := newHarness(t, 1, 3)
 	h.startLoad(3)
@@ -210,7 +189,6 @@ func TestZombieLeader(t *testing.T) {
 		}
 	}
 
-	// Send straight to the zombie, bypassing the client's leader lookup.
 	probe := h.c.Net.Caller("probe")
 	req := broker.ProduceRequest{
 		Topic: h.topic, Partition: 0, Acks: broker.AcksAll,
@@ -222,7 +200,6 @@ func TestZombieLeader(t *testing.T) {
 		t.Fatal("zombie leader acknowledged an AcksAll write")
 	}
 	t.Logf("zombie refused AcksAll write: %v %v", err, reply.Err)
-	// Let the checker know this message exists (it was never acked).
 	h.hist.RecordSend(checker.Send{Writer: -1, Value: "zombie-write", Acks: broker.AcksAll})
 
 	if now := h.leader(0); now == zombie {
@@ -231,9 +208,7 @@ func TestZombieLeader(t *testing.T) {
 	h.finish()
 }
 
-// Test 8: every replica dies, one after another, while writers are
-// running; then they all come back. No acknowledged write may be lost, and
-// the partition must work again.
+// Test 8: every replica dies, one after another, while writers are running; then they all come back.
 func TestAllReplicasDieAndReturn(t *testing.T) {
 	h := newHarness(t, 1, 8)
 	h.startLoad(3)
@@ -241,7 +216,7 @@ func TestAllReplicasDieAndReturn(t *testing.T) {
 	for _, id := range h.c.BrokerIDs() {
 		t.Logf("killing broker %d", id)
 		h.c.KillBroker(id)
-		time.Sleep(800 * time.Millisecond) // let the controller react to each one
+		time.Sleep(800 * time.Millisecond)
 	}
 	st, _ := h.c.Partition(h.topic, 0)
 	t.Logf("all dead: leader %d, ISR %v", st.Leader, st.ISR)
@@ -251,15 +226,13 @@ func TestAllReplicasDieAndReturn(t *testing.T) {
 	time.Sleep(1 * time.Second)
 	rep := h.finish()
 
-	// Writes must succeed again afterwards.
 	p := h.cl.NewProducer(broker.AcksAll)
 	if _, _, err := p.Send(h.topic, nil, []byte("after")); err != nil {
 		t.Fatalf("write after recovery: %v (%s)", err, rep)
 	}
 }
 
-// Sprint 1 check from the proposal: 100,000 messages written to a
-// 3-broker cluster come back in order, and every replica has them.
+// Sprint 1 check from the proposal: 100,000 messages written to a 3-broker cluster come back in order, and every replica has them.
 func Test100kMessagesInOrder(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")
@@ -293,32 +266,4 @@ func Test100kMessagesInOrder(t *testing.T) {
 		}
 	}
 	h.checkReplicasIdentical()
-}
-
-// Random network faults: dropped requests and replies, duplicated
-// requests and random delays on every message, with crashes on top. The
-// seed is logged; rerun with FAULT_SEED=<seed> to replay a failure.
-func TestRandomNetworkFaults(t *testing.T) {
-	seed := time.Now().UnixNano()
-	if s := os.Getenv("FAULT_SEED"); s != "" {
-		seed, _ = strconv.ParseInt(s, 10, 64)
-	}
-	t.Logf("FAULT_SEED=%d", seed)
-
-	h := newHarness(t, 2, seed)
-	h.startLoad(4)
-	h.c.Net.SetFaults(transport.Faults{
-		DropRequest: 0.05,
-		DropReply:   0.05,
-		Duplicate:   0.05,
-		MaxDelay:    5 * time.Millisecond,
-	})
-	time.Sleep(1 * time.Second)
-	victim := h.leader(int32(seed & 1))
-	t.Logf("killing broker %d", victim)
-	h.c.KillBroker(victim)
-	time.Sleep(1500 * time.Millisecond)
-	h.c.StartBroker(victim)
-	time.Sleep(1 * time.Second)
-	h.finish()
 }

@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// ListenTCP serves rcvr under serviceName on addr (for example ":9001")
-// until the returned listener is closed.
+// ListenTCP serves rcvr under serviceName on addr (for example ":9001") until the returned listener is closed.
 func ListenTCP(addr, serviceName string, rcvr any) (net.Listener, error) {
 	srv := rpc.NewServer()
 	if err := srv.RegisterName(serviceName, rcvr); err != nil {
@@ -23,8 +22,7 @@ func ListenTCP(addr, serviceName string, rcvr any) (net.Listener, error) {
 	return ln, nil
 }
 
-// TCPCaller sends calls over TCP. It keeps one connection per address and
-// reconnects after any failure. It is safe for concurrent use.
+// TCPCaller sends calls over TCP.
 type TCPCaller struct {
 	timeout time.Duration
 
@@ -43,9 +41,6 @@ func (c *TCPCaller) Call(to, method string, args, reply any) error {
 		return ErrUnreachable
 	}
 
-	// Decode into a temporary reply. If we time out, net/rpc may still
-	// write the late reply later, and it must not race with the caller
-	// using its own reply.
 	tmp := reflect.New(reflect.TypeOf(reply).Elem())
 	call := client.Go(method, args, tmp.Interface(), make(chan *rpc.Call, 1))
 
@@ -56,9 +51,9 @@ func (c *TCPCaller) Call(to, method string, args, reply any) error {
 			return nil
 		}
 		if _, ok := call.Error.(rpc.ServerError); ok {
-			return call.Error // the handler returned an error
+			return call.Error
 		}
-		c.forget(to, client) // connection broke
+		c.forget(to, client)
 		return ErrUnreachable
 	case <-time.After(c.timeout):
 		c.forget(to, client)

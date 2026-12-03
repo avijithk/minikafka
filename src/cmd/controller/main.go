@@ -1,7 +1,4 @@
 // Command controller runs the MiniKafka controller over TCP.
-//
-//	go run ./cmd/controller -addr :9000 -dir data/controller \
-//	    -brokers 1=localhost:9001,2=localhost:9002,3=localhost:9003
 package main
 
 import (
@@ -43,7 +40,6 @@ func main() {
 	go c.Run(ctx)
 	log.Printf("controller listening on %s, %d brokers", ln.Addr(), len(addrs))
 
-	// Run until Ctrl-C. (kill -9 is fine too: every change is fsynced.)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop

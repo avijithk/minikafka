@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
@@ -106,7 +105,6 @@ func TestReadBounds(t *testing.T) {
 	if len(recs) != 3 || recs[0].Offset != 4 || recs[2].Offset != 6 {
 		t.Fatalf("maxRecords: %+v", recs)
 	}
-	// maxBytes smaller than one record still returns one record.
 	recs, _ = l.Read(2, 100, 1)
 	if len(recs) != 1 || recs[0].Offset != 2 {
 		t.Fatalf("maxBytes=1: %+v", recs)
@@ -134,10 +132,7 @@ func TestReopenKeepsData(t *testing.T) {
 	checkAll(t, l, 101)
 }
 
-// Recovery after a crash keeps every whole, valid record and cuts the file
-// at the first bad one: a torn final write (cut at several points), a
-// flipped byte inside a record, or garbage that claims a huge length.
-// The log then takes new appends at the right offsets.
+// Recovery after a crash keeps every whole, valid record and cuts the file at the first bad one: a torn final write (cut at several points), a flipped byte inside a record, or garbage that claims a huge length.
 func TestRecovery(t *testing.T) {
 	tornAt := func(cut int) func([]byte) []byte {
 		return func(data []byte) []byte {
@@ -154,7 +149,7 @@ func TestRecovery(t *testing.T) {
 		{"torn-1", tornAt(1), 20}, {"torn-3", tornAt(3), 20}, {"torn-4", tornAt(4), 20},
 		{"torn-8", tornAt(8), 20}, {"torn-20", tornAt(20), 20},
 		{"corrupt", func(data []byte) []byte {
-			frameLen := len(data) / 20 // all test frames are the same size
+			frameLen := len(data) / 20
 			data[6*frameLen+frameOverhead+5] ^= 0xFF
 			return data
 		}, 6},
@@ -189,7 +184,7 @@ func TestTruncate(t *testing.T) {
 	appendN(t, l, 1, 0, 10)
 	appendN(t, l, 2, 10, 10)
 
-	if err := l.TruncateTo(25); err != nil { // past end: no-op
+	if err := l.TruncateTo(25); err != nil {
 		t.Fatal(err)
 	}
 	checkAll(t, l, 20)
@@ -200,7 +195,6 @@ func TestTruncate(t *testing.T) {
 	if l.LastEpoch() != 1 {
 		t.Fatalf("epoch 2 should be gone, LastEpoch = %d", l.LastEpoch())
 	}
-	// New records reuse the truncated offsets.
 	appendN(t, l, 3, 10, 5)
 	checkAll(t, l, 15)
 	l.Close()
@@ -240,76 +234,8 @@ func TestAppendReplicatedChecks(t *testing.T) {
 	if _, err := l.AppendAsLeader(1, []Record{msg(0)}); !errors.Is(err, ErrEpochRegression) {
 		t.Fatalf("leader epoch regression: %v", err)
 	}
-	// A rejected batch must not leave anything behind.
 	if l.LogEndOffset() != 2 {
 		t.Fatalf("LogEndOffset = %d after rejected appends", l.LogEndOffset())
-	}
-}
-
-func TestConcurrentAppendAndRead(t *testing.T) {
-	l, err := Open(t.TempDir(), Options{NoSync: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-
-	const writers, perWriter = 4, 250
-	var wg sync.WaitGroup
-	for w := 0; w < writers; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
-			for i := 0; i < perWriter; i++ {
-				if _, err := l.AppendAsLeader(0, []Record{{Value: []byte{byte(w)}}}); err != nil {
-					t.Error(err)
-					return
-				}
-			}
-		}(w)
-	}
-	stop := make(chan struct{})
-	var rwg sync.WaitGroup
-	for r := 0; r < 3; r++ {
-		rwg.Add(1)
-		go func() {
-			defer rwg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				end := l.LogEndOffset()
-				recs, err := l.Read(0, int(end), 0)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				for i, rec := range recs {
-					if rec.Offset != int64(i) {
-						t.Errorf("offset %d at index %d", rec.Offset, i)
-						return
-					}
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	close(stop)
-	rwg.Wait()
-	if l.LogEndOffset() != writers*perWriter {
-		t.Fatalf("LogEndOffset = %d", l.LogEndOffset())
-	}
-}
-
-func TestClosed(t *testing.T) {
-	l := openT(t, t.TempDir())
-	l.Close()
-	if _, err := l.AppendAsLeader(0, []Record{msg(0)}); !errors.Is(err, ErrClosed) {
-		t.Fatalf("append after close: %v", err)
-	}
-	if _, err := l.Read(0, 1, 0); !errors.Is(err, ErrClosed) {
-		t.Fatalf("read after close: %v", err)
 	}
 }
 

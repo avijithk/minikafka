@@ -1,17 +1,4 @@
-// Package client is the MiniKafka client library: topic admin, producers
-// (plain and idempotent), a simple per-partition consumer, and consumer
-// groups (GroupConsumer).
-//
-// The client asks the controller where partition leaders are (Metadata)
-// and caches the answer. When a broker says it isn't the leader, or can't
-// be reached, the client drops its cache, asks the controller again, and
-// retries with a short backoff until Config.Timeout runs out. Leader
-// changes are therefore invisible to callers except as extra latency.
-//
-// Delivery: retrying a produce whose reply was lost can write the records
-// twice, so a plain producer is at-least-once. An idempotent producer
-// (NewIdempotentProducer) numbers its records so the leader can drop
-// retries, and writes each message exactly once.
+// Package client is the MiniKafka client library: topic admin, producers (plain and idempotent), a simple per-partition consumer, and consumer groups (GroupConsumer).
 package client
 
 import (
@@ -24,28 +11,27 @@ import (
 	"minikafka/transport"
 )
 
-// Config configures a Client. Zero durations get defaults.
+// Config configures a Client.
 type Config struct {
-	Controller string           // controller address
-	Caller     transport.Caller // how to send RPCs
-	Timeout    time.Duration    // how long one operation keeps retrying; default 10s
-	Backoff    time.Duration    // wait between retries; default 50ms
+	Controller string
+	Caller     transport.Caller
+	Timeout    time.Duration
+	Backoff    time.Duration
 }
 
 // errNoLeader is retried: the partition has no leader right now.
 var errNoLeader = errors.New("client: partition has no leader")
 
-// Client holds a metadata cache shared by producers and consumers. It is
-// safe for concurrent use.
+// Client holds a metadata cache shared by producers and consumers.
 type Client struct {
 	cfg Config
 
 	mu      sync.Mutex
 	brokers map[controller.BrokerID]string
-	topics  map[string][]controller.PartitionState // cached metadata
+	topics  map[string][]controller.PartitionState
 }
 
-// New makes a client. It doesn't contact anyone until first used.
+// New makes a client.
 func New(cfg Config) *Client {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 10 * time.Second
@@ -60,8 +46,7 @@ func New(cfg Config) *Client {
 	}
 }
 
-// retry runs attempt until it says not to retry or Timeout passes. attempt
-// returns (retry, err): retry=true means a temporary failure.
+// retry runs attempt until it says not to retry or Timeout passes.
 func (c *Client) retry(attempt func() (bool, error)) error {
 	deadline := time.Now().Add(c.cfg.Timeout)
 	for {
@@ -76,13 +61,7 @@ func (c *Client) retry(attempt func() (bool, error)) error {
 	}
 }
 
-// ---------------------------------------------------------------------
-// Admin
-// ---------------------------------------------------------------------
-
-// CreateTopic creates a topic. It returns controller.ErrTopicExists if the
-// topic already exists (including when our first attempt succeeded but
-// its reply was lost).
+// CreateTopic creates a topic.
 func (c *Client) CreateTopic(name string, partitions, replicationFactor int32) error {
 	req := controller.CreateTopicRequest{Name: name, Partitions: partitions, ReplicationFactor: replicationFactor}
 	return c.retry(func() (bool, error) {
@@ -97,8 +76,7 @@ func (c *Client) CreateTopic(name string, partitions, replicationFactor int32) e
 	})
 }
 
-// Describe returns the controller's current state of every partition of a
-// topic (bypassing the cache).
+// Describe returns the controller's current state of every partition of a topic (bypassing the cache).
 func (c *Client) Describe(topic string) ([]controller.PartitionState, error) {
 	var parts []controller.PartitionState
 	err := c.retry(func() (bool, error) {
@@ -119,10 +97,6 @@ func (c *Client) Partitions(topic string) (int32, error) {
 	})
 	return n, err
 }
-
-// ---------------------------------------------------------------------
-// Metadata cache
-// ---------------------------------------------------------------------
 
 // refresh asks the controller for a topic's metadata and caches it.
 func (c *Client) refresh(topic string) ([]controller.PartitionState, error) {
@@ -154,8 +128,7 @@ func (c *Client) partitions(topic string) ([]controller.PartitionState, error) {
 	return c.refresh(topic)
 }
 
-// forget drops the cached metadata for topic, so the next call asks the
-// controller again. Called whenever a broker turns out to be the wrong one.
+// forget drops the cached metadata for topic, so the next call asks the controller again.
 func (c *Client) forget(topic string) {
 	c.mu.Lock()
 	delete(c.topics, topic)
@@ -173,7 +146,7 @@ func (c *Client) leaderAddr(topic string, partition int32) (string, error) {
 	}
 	p := parts[partition]
 	if p.Leader == controller.NoLeader {
-		c.forget(topic) // maybe the controller has elected one by now
+		c.forget(topic)
 		return "", errNoLeader
 	}
 	c.mu.Lock()

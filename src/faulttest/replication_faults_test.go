@@ -35,16 +35,7 @@ func firstOther(ids []controller.BrokerID, id controller.BrokerID) controller.Br
 	return controller.NoLeader
 }
 
-// Test 4: drop, delay, duplicate and reorder messages between brokers
-// (leaders and followers) while writers and consumers run, with a leader
-// crash in the middle. Random delays on concurrent calls reorder them,
-// and duplicated requests run a handler twice. Client and controller
-// links stay clean, because Sprint 1's client isn't idempotent yet.
-//
-// Besides the checker (no lost acked writes, no uncommitted reads, order)
-// and identical replicas at the end [property 2], a monitor samples every
-// partition during the faults: each follower in the leader's confirmed
-// ISR must have everything below the leader's HW [property 7].
+// Test 4: drop, delay, duplicate and reorder messages between brokers (leaders and followers) while writers and consumers run, with a leader crash in the middle.
 func TestReplicationUnderBrokerLinkFaults(t *testing.T) {
 	h := newHarness(t, 2, 4)
 	h.startLoad(4)
@@ -111,12 +102,7 @@ func TestReplicationUnderBrokerLinkFaults(t *testing.T) {
 	}
 }
 
-// checkISRHasCommitted takes one sample of property 7 for a partition. It
-// reads the leader's HW and confirmed ISR, then each ISR follower's log
-// end. Follower logs only grow within a leader epoch, so a follower
-// read after the leader must have LEO >= that HW. It returns ("", true)
-// for a good sample, (reason, true) for a skipped one (leader changing,
-// broker down), and (problem, false) for a violation.
+// checkISRHasCommitted takes one sample of property 7 for a partition.
 func checkISRHasCommitted(c *cluster.Cluster, topic string, p int32) (string, bool) {
 	st, err := c.Partition(topic, p)
 	if err != nil {
@@ -143,7 +129,6 @@ func checkISRHasCommitted(c *cluster.Cluster, topic string, p int32) (string, bo
 			return "epoch changing", true
 		}
 		if fi.LogEndOffset < li.HighWatermark {
-			// Re-check the leader: if it moved on since, skip.
 			again, _ := lb.Describe(topic, p)
 			if again.State.LeaderEpoch != li.State.LeaderEpoch || !again.IsLeader {
 				return "epoch changing", true

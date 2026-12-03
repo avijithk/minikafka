@@ -1,5 +1,4 @@
-// Package storage implements the append-only, crash-safe partition log that
-// every broker keeps on disk for each partition replica it hosts.
+// Package storage implements the append-only, crash-safe partition log that every broker keeps on disk for each partition replica it hosts.
 package storage
 
 import (
@@ -9,11 +8,6 @@ import (
 )
 
 // Record is one message in a partition log.
-//
-// Offset and LeaderEpoch are assigned by the partition leader. ProducerID and
-// Sequence are stored so a new leader can rebuild the idempotent-producer
-// duplicate table from the log after a failover (Sprint 2). A ProducerID of
-// NoProducerID means the record was not sent by an idempotent producer.
 type Record struct {
 	Offset      int64
 	LeaderEpoch int32
@@ -26,27 +20,13 @@ type Record struct {
 // NoProducerID marks records written by non-idempotent producers.
 const NoProducerID int64 = -1
 
-// On-disk frame layout (all integers big-endian):
-//
-//	length   uint32  number of bytes after this field (crc + body)
-//	crc      uint32  CRC-32C of body
-//	body:
-//	  offset      int64
-//	  epoch       int32
-//	  producerID  int64
-//	  sequence    int32
-//	  keyLen      int32  (-1 means nil key)
-//	  key         [keyLen]byte
-//	  valueLen    int32  (-1 means nil value)
-//	  value       [valueLen]byte
+// On-disk frame layout (all integers big-endian): length uint32 number of bytes after this field (crc + body) crc uint32 CRC-32C of body body: offset int64 epoch int32 producerID int64 sequence int32 keyLen int32 (-1 means nil key) key [keyLen]byte valueLen int32 (-1 means nil value) value [valueLen]byte
 const (
 	lenFieldSize  = 4
 	crcFieldSize  = 4
 	fixedBodySize = 8 + 4 + 8 + 4 + 4 + 4
 	frameOverhead = lenFieldSize + crcFieldSize
 
-	// MaxRecordSize bounds a single encoded body. It lets recovery reject a
-	// garbage length field instead of trying to allocate gigabytes.
 	MaxRecordSize = 16 << 20
 )
 
@@ -68,7 +48,7 @@ func appendFrame(buf []byte, r *Record) []byte {
 	bodyLen := fixedBodySize + len(r.Key) + len(r.Value)
 	start := len(buf)
 	buf = binary.BigEndian.AppendUint32(buf, uint32(crcFieldSize+bodyLen))
-	buf = binary.BigEndian.AppendUint32(buf, 0) // crc placeholder
+	buf = binary.BigEndian.AppendUint32(buf, 0)
 	bodyStart := len(buf)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(r.Offset))
 	buf = binary.BigEndian.AppendUint32(buf, uint32(r.LeaderEpoch))
@@ -83,15 +63,13 @@ func appendFrame(buf []byte, r *Record) []byte {
 
 func appendBytes(buf, b []byte) []byte {
 	if b == nil {
-		return binary.BigEndian.AppendUint32(buf, uint32(0xFFFFFFFF)) // -1
+		return binary.BigEndian.AppendUint32(buf, uint32(0xFFFFFFFF))
 	}
 	buf = binary.BigEndian.AppendUint32(buf, uint32(len(b)))
 	return append(buf, b...)
 }
 
-// decodeFrame parses one frame from the front of data. It returns the record
-// and the number of bytes consumed. Any truncation or corruption is reported
-// as an error so recovery can cut the log at that point.
+// decodeFrame parses one frame from the front of data.
 func decodeFrame(data []byte) (Record, int, error) {
 	if len(data) < lenFieldSize {
 		return Record{}, 0, errShortFrame
