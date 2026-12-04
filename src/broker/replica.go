@@ -149,7 +149,10 @@ func (r *replica) recomputeHWLocked(me controller.BrokerID) bool {
 	return false
 }
 
-// maybeAlterISRLocked asks the controller to drop lagging followers from the ISR and add caught-up ones.
+// minQuarantineISR is the fewest in-sync copies a leader keeps when it drops degraded followers.
+const minQuarantineISR = 2
+
+// maybeAlterISRLocked asks the controller to drop lagging followers from the ISR, add caught-up ones, and drop degraded ones.
 func (b *Broker) maybeAlterISRLocked(r *replica) {
 	if !r.leadingLocked(b.cfg.ID) || r.alterPending || b.ctx.Err() != nil {
 		return
@@ -172,8 +175,14 @@ func (b *Broker) maybeAlterISRLocked(r *replica) {
 			}
 			continue
 		}
-		if recent && fs.leo >= 0 && fs.leo >= r.hw && fs.leo >= r.epochStart {
+		if recent && fs.leo >= 0 && fs.leo >= r.hw && fs.leo >= r.epochStart && !b.isDegraded(id) {
 			want = append(want, id)
+		}
+	}
+	// A follower the controller considers degraded slows every Acks=All write, so drop it, as long as at least two in-sync copies remain.
+	for i := len(want) - 1; i >= 0 && len(want) > minQuarantineISR; i-- {
+		if want[i] != b.cfg.ID && b.isDegraded(want[i]) {
+			want = append(want[:i], want[i+1:]...)
 		}
 	}
 	if sameSet(want, r.state.ISR) {

@@ -19,6 +19,7 @@ type Config struct {
 	Brokers        map[BrokerID]string
 	SessionTimeout time.Duration
 	Now            func() time.Time
+	Detector       DetectorConfig
 }
 
 type brokerState struct {
@@ -38,6 +39,10 @@ type Controller struct {
 	topics  map[string][]PartitionState
 	version int64
 	nextPID int64
+
+	health   map[BrokerID]*brokerHealth
+	events   []HealthEvent
+	lastMove map[string]time.Time
 }
 
 // change is one entry in the controller log: a set of partition states to upsert.
@@ -57,6 +62,7 @@ func Open(cfg Config) (*Controller, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	cfg.Detector.setDefaults()
 	l, err := storage.Open(cfg.Dir, storage.Options{})
 	if err != nil {
 		return nil, err
@@ -261,8 +267,9 @@ func (c *Controller) Heartbeat(req HeartbeatRequest) (HeartbeatResponse, error) 
 	}
 	b.lastHeartbeat = c.cfg.Now()
 	b.fenced = false
+	c.recordHealthLocked(req.BrokerID, req.Health, b.lastHeartbeat)
 
-	resp := HeartbeatResponse{MetadataVersion: c.version}
+	resp := HeartbeatResponse{MetadataVersion: c.version, Degraded: c.degradedListLocked()}
 	for _, name := range c.sortedTopicsLocked() {
 		for _, p := range c.topics[name] {
 			if slices.Contains(p.Replicas, req.BrokerID) {
@@ -316,6 +323,11 @@ func (c *Controller) AlterISR(req AlterISRRequest) (PartitionState, error) {
 	next.PartitionEpoch++
 	if err := c.commit(change{Partitions: []PartitionState{next}}); err != nil {
 		return PartitionState{}, err
+	}
+	for _, id := range cur.ISR {
+		if !slices.Contains(newISR, id) && c.degradedLocked(id) && c.cfg.Detector.Predictive {
+			c.eventLocked(c.cfg.Now(), "%s-%d dropped degraded broker %d from its ISR", req.Topic, req.Partition, id)
+		}
 	}
 	return next.Clone(), nil
 }
@@ -409,14 +421,21 @@ func (c *Controller) brokerBackLocked(id BrokerID) []PartitionState {
 	return changed
 }
 
-// pickLeaderLocked returns the first ISR member (ISRs are kept in replica order, so the preferred replica wins ties) that is live and isn't exclude, or NoLeader if there is none.
+// pickLeaderLocked returns the first live ISR member other than exclude (ISRs are kept in replica order, so the preferred replica wins ties), preferring brokers the detector hasn't flagged in predictive mode, or NoLeader if there is none.
 func (c *Controller) pickLeaderLocked(isr []BrokerID, exclude BrokerID) BrokerID {
+	fallback := NoLeader
 	for _, id := range isr {
-		if id != exclude && !c.brokers[id].fenced {
+		if id == exclude || c.brokers[id].fenced {
+			continue
+		}
+		if !c.cfg.Detector.Predictive || !c.degradedLocked(id) {
 			return id
 		}
+		if fallback == NoLeader {
+			fallback = id
+		}
 	}
-	return NoLeader
+	return fallback
 }
 
 // commitPartitions durably writes a batch of partition changes as one log entry.
@@ -431,12 +450,16 @@ func (c *Controller) commitPartitions(parts []PartitionState) error {
 func (c *Controller) Run(ctx context.Context) {
 	t := time.NewTicker(c.cfg.SessionTimeout / 4)
 	defer t.Stop()
+	h := time.NewTicker(c.cfg.Detector.Interval)
+	defer h.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			c.CheckSessions()
+		case <-h.C:
+			c.EvaluateHealth()
 		}
 	}
 }

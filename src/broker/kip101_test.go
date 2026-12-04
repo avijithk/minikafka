@@ -47,7 +47,7 @@ func TestEpochTruncationKeepsCommittedData(t *testing.T) {
 	c.verify("t", 0, "m", 15)
 }
 
-// Proposal test 2: a follower restarts with records that were never committed and that the new leader overwrote in a newer epoch.
+// Test 2 scenario: a follower restarts with records that were never committed and that the new leader overwrote in a newer epoch.
 func TestDivergentFollowerTruncates(t *testing.T) {
 	c := newCluster(t, 3)
 	p := c.createTopic("t", 1, 2)[0]

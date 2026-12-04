@@ -36,7 +36,7 @@ var (
 	groupSess  = flag.Duration("groupsession", 3*time.Second, "consumer-group session timeout (rebalance)")
 	remote     = flag.String("controller", "", "controller host:port of a running cluster (remote mode: throughput and latency only)")
 	out        = flag.String("out", "", "append results to this CSV file")
-	setup      = flag.String("setup", "", "label for the CSV, e.g. ghc or local (default: remote or inprocess)")
+	setup      = flag.String("setup", "", "label for the CSV, e.g. docker (default: remote or inprocess)")
 )
 
 // topic is the benchmark topic; remote runs each use a fresh one.

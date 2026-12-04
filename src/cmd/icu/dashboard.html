@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MiniKafka ICU</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  --bg: #07090c; --panel: #0f1318; --line: #1d242c; --ink: #d8dee5; --dim: #7b8794; --faint: #3a444f;
+  --hr: #3ddc84; --spo2: #36c5f0; --rr: #f5d547; --bp: #e9e9e9;
+  --alarm: #ff4d4f; --warn: #ffa940; --ok: #3ddc84; --classic: #a0a8b2; --pred: #36c5f0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+header { display: flex; align-items: center; gap: 18px; padding: 12px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+h1 span { color: var(--dim); font-weight: 400; }
+.controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+button, select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
+button:hover { border-color: var(--dim); }
+button.on { border-color: var(--pred); color: var(--pred); }
+button.heal { border-color: var(--ok); color: var(--ok); }
+button:disabled { opacity: .35; cursor: default; }
+.sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+.banner { padding: 8px 20px; border-bottom: 1px solid var(--line); color: var(--dim); min-height: 34px; }
+.banner b { color: var(--warn); }
+main { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+.col { background: var(--bg); padding: 14px 18px 18px; min-width: 0; }
+.colhead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.colhead h2 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: .08em; }
+.classic h2 { color: var(--classic); } .predictive h2 { color: var(--pred); }
+.colhead .sub { color: var(--dim); font-size: 12px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.stat .k { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.stat .v { font-size: 24px; font-weight: 600; margin-top: 2px; }
+.stat .v small { font-size: 12px; color: var(--dim); font-weight: 400; margin-left: 2px; }
+.bad { color: var(--alarm); } .meh { color: var(--warn); } .good { color: var(--ok); }
+.beds { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px; }
+.bed { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; cursor: pointer; position: relative; }
+.bed .top { display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; }
+.bed .vals { display: grid; grid-template-columns: 1fr 1fr; gap: 0 6px; margin-top: 2px; }
+.bed .vals div { display: flex; justify-content: space-between; align-items: baseline; }
+.bed .vals i { font-style: normal; font-size: 10px; color: var(--dim); }
+.bed .hr { color: var(--hr); font-size: 18px; font-weight: 600; }
+.bed .spo2 { color: var(--spo2); font-size: 18px; font-weight: 600; }
+.bed .rr { color: var(--rr); } .bed .bp { color: var(--bp); }
+.bed.paging { border-color: var(--alarm); animation: pulse 1s infinite; }
+.bed.paging .top { color: var(--alarm); font-weight: 600; }
+.bed.stale .vals { opacity: .45; }
+.bed .age { position: absolute; right: 8px; bottom: 5px; font-size: 10px; color: var(--warn); }
+@keyframes pulse { 50% { background: #2a0e10; } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; }
+.panel .title { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; display: flex; justify-content: space-between; }
+svg.chart { width: 100%; height: 120px; display: block; margin-top: 4px; }
+svg.chart text { fill: var(--dim); font-size: 10px; }
+.brokers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+.broker { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+.broker .name { display: flex; justify-content: space-between; font-weight: 600; }
+.badge { font-size: 10px; padding: 1px 6px; border-radius: 10px; border: 1px solid; font-weight: 600; letter-spacing: .04em; }
+.badge.ok { color: var(--ok); border-color: #1f5a3a; }
+.badge.deg { color: var(--warn); border-color: #6b4a1c; }
+.badge.down { color: var(--alarm); border-color: #6b1f22; }
+.broker .row { display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; }
+.broker .row b { color: var(--ink); font-weight: 500; }
+.broker .why { color: var(--warn); font-size: 10px; margin-top: 3px; min-height: 13px; }
+.events { list-style: none; margin: 4px 0 0; padding: 0; max-height: 150px; overflow: auto; }
+.events li { padding: 2px 0; border-top: 1px solid var(--line); font-size: 12px; display: flex; gap: 8px; }
+.events li:first-child { border-top: 0; }
+.events .t { color: var(--dim); min-width: 52px; }
+.events .empty { color: var(--faint); }
+footer { padding: 10px 20px; color: var(--dim); font-size: 11px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 20px; }
+@media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>MiniKafka ICU <span>· same ward, same faults, two clusters</span></h1>
+  <div class="controls">
+    <label class="mono" style="color:var(--dim)">broker</label>
+    <select id="broker"><option>1</option><option>2</option><option>3</option></select>
+    <button data-fault="disk" title="Every fsync takes 300 ms longer">Slow disk</button>
+    <button data-fault="cpu" title="Every request waits 150 ms for CPU">Overloaded CPU</button>
+    <button data-fault="lossy" title="30% of packets to and from the broker are lost">Lossy NIC</button>
+    <button data-fault="stalls" title="5% of fsyncs hang for a full second">Stalling disk</button>
+    <button data-fault="crash" title="The broker dies outright (both clusters handle this the same way)">Crash</button>
+    <button data-fault="heal" class="heal">Heal</button>
+    <span class="sep"></span>
+    <button id="auto">Auto deterioration</button>
+  </div>
+</header>
+<div class="banner" id="banner"></div>
+<main id="main"></main>
+<footer>
+  <span>Click a bed to make that patient deteriorate. Synthetic patients and a simplified early-warning score; a systems demo, not a medical device.</span>
+  <span class="mono" id="clock"></span>
+</footer>
+<script>
+const $ = s => document.querySelector(s);
+let state = null;
+const faultNames = { disk: "slow disk", cpu: "overloaded CPU", lossy: "lossy NIC", stalls: "stalling disk", crash: "crash" };
+
+async function act(body) {
+  const r = await fetch("/api/action", { method: "POST", body: JSON.stringify(body) });
+  if (!r.ok) alert(await r.text());
+  poll();
+}
+document.querySelectorAll("[data-fault]").forEach(b => b.onclick = () => act({ action: b.dataset.fault, broker: +$("#broker").value }));
+$("#auto").onclick = () => act({ action: "auto" });
+
+function cols() {
+  $("#main").innerHTML = ["classic", "predictive"].map(n => `
+  <section class="col ${n}" id="${n}">
+    <div class="colhead"><h2>${n}</h2><span class="sub">${n === "classic"
+      ? "fails over only when a broker stops heartbeating"
+      : "scores broker health and moves work off sick brokers"}</span></div>
+    <div class="stats">
+      <div class="stat"><div class="k">Last alarm → nurse</div><div class="v mono" data-k="last"></div></div>
+      <div class="stat"><div class="k">Worst alarm, last 60 s</div><div class="v mono" data-k="worst"></div></div>
+      <div class="stat"><div class="k">Vitals delay p99 now</div><div class="v mono" data-k="p99"></div></div>
+    </div>
+    <div class="beds" data-k="beds"></div>
+    <div class="panel"><div class="title"><span>Bedside → alarm engine delay, p99 (last 60 s)</span><span class="mono" data-k="counts"></span></div>
+      <svg class="chart" data-k="chart" preserveAspectRatio="none"></svg></div>
+    <div class="brokers" data-k="brokers"></div>
+    <div class="panel"><div class="title"><span>Controller</span></div><ul class="events" data-k="events"></ul></div>
+  </section>`).join("");
+}
+cols();
+
+const fmtMs = v => v == null ? "–" : v >= 1000 ? `${(v / 1000).toFixed(1)}<small>s</small>` : `${Math.round(v)}<small>ms</small>`;
+const cls = v => v == null ? "" : v > 500 ? "bad" : v > 100 ? "meh" : "good";
+const ago = (t, now) => ((now - new Date(t)) / 1000).toFixed(1) + "s";
+
+function render(s) {
+  const now = new Date(s.now);
+  $("#auto").classList.toggle("on", s.auto);
+  $("#auto").textContent = s.auto ? "Auto deterioration: on" : "Auto deterioration: off";
+  document.querySelectorAll("[data-fault]").forEach(b => b.disabled = b.dataset.fault !== "heal" && s.fault !== "none");
+  $("#banner").innerHTML = s.fault === "none"
+    ? "All brokers healthy. Inject a fault: it hits the same broker in both clusters at the same instant."
+    : `<b>${faultNames[s.fault]} on broker ${s.broker}</b> for ${ago(s.faultAt, now)} · the broker still answers heartbeats${s.fault === "crash" ? " (no: it crashed, so both clusters fail over)" : ""}`;
+  $("#clock").textContent = now.toLocaleTimeString();
+  s.hospitals.forEach(h => renderHospital($("#" + h.name), h, s, now));
+}
+
+function renderHospital(el, h, s, now) {
+  const q = k => el.querySelector(`[data-k="${k}"]`);
+  const recent = h.alarms.filter(a => now - new Date(a.at) < 60000);
+  const last = h.alarms.at(-1)?.latencyMs;
+  const worst = recent.length ? Math.max(...recent.map(a => a.latencyMs)) : null;
+  const p99 = h.history.at(-1)?.p99;
+  q("last").innerHTML = fmtMs(last); q("last").className = "v mono " + cls(last);
+  q("worst").innerHTML = fmtMs(worst); q("worst").className = "v mono " + cls(worst);
+  q("p99").innerHTML = fmtMs(p99); q("p99").className = "v mono " + cls(p99);
+  q("counts").textContent = `${h.received.toLocaleString()} / ${h.sent.toLocaleString()} readings · ${h.dups} dup dropped`;
+
+  const paging = new Set(h.paging);
+  q("beds").innerHTML = h.beds.map(b => {
+    const age = b.at && !b.at.startsWith("0001") ? (now - new Date(b.at)) / 1000 : null;
+    const stale = age != null && age > 1;
+    return `<div class="bed ${paging.has(b.bed) ? "paging" : ""} ${stale ? "stale" : ""}" data-bed="${b.bed}">
+      <div class="top"><span>BED ${b.bed + 1}</span><span>${paging.has(b.bed) ? "ALARM" : "EWS " + (age == null ? "–" : b.score)}</span></div>
+      <div class="vals mono">
+        <div><i>HR</i><span class="hr">${age == null ? "–" : Math.round(b.hr)}</span></div>
+        <div><i>SpO₂</i><span class="spo2">${age == null ? "–" : Math.round(b.spo2)}</span></div>
+        <div><i>RR</i><span class="rr">${age == null ? "–" : Math.round(b.rr)}</span></div>
+        <div><i>SBP</i><span class="bp">${age == null ? "–" : Math.round(b.sbp)}</span></div>
+      </div>${stale ? `<span class="age mono">${age.toFixed(1)}s old</span>` : ""}</div>`;
+  }).join("");
+  q("beds").querySelectorAll(".bed").forEach(b => b.onclick = () => act({ action: "deteriorate", bed: +b.dataset.bed }));
+
+  chart(q("chart"), h.history, s, now);
+
+  q("brokers").innerHTML = h.brokers.map(b => {
+    const st = !b.alive ? ["down", "DOWN"] : b.degraded ? ["deg", "DEGRADED"] : ["ok", "HEALTHY"];
+    return `<div class="broker"><div class="name"><span>Broker ${b.id}</span><span class="badge ${st[0]}">${st[1]}</span></div>
+      <div class="row"><span>fsync p99</span><b class="mono">${b.fsyncP99.toFixed(1)} ms</b></div>
+      <div class="row"><span>write p99</span><b class="mono">${b.writeP99.toFixed(1)} ms</b></div>
+      <div class="row"><span>leads / in ISR</span><b class="mono">${b.leads} / ${b.inISR} of ${h.partitions}</b></div>
+      <div class="why">${b.degraded ? (h.predictive ? "work moved away" : "noticed, but classic won't act") : ""}</div></div>`;
+  }).join("");
+
+  const ev = (h.events || []).slice(-12).reverse();
+  q("events").innerHTML = ev.length
+    ? ev.map(e => `<li><span class="t mono">${ago(e.at, now)}</span><span>${e.text}</span></li>`).join("")
+    : `<li class="empty">No health events yet.</li>`;
+}
+
+function chart(svg, hist, s, now) {
+  const W = svg.clientWidth || 600, H = 120, pad = 26, span = 60000;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const ymax = Math.max(200, ...hist.map(p => p.p99)) * 1.1;
+  const x = t => pad + (W - pad) * (1 - (now - new Date(t)) / span);
+  const y = v => H - 14 - (H - 24) * Math.min(v, ymax) / ymax;
+  let out = "";
+  for (const v of niceTicks(ymax)) out += `<line x1="${pad}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="0" y="${y(v) + 3}">${v >= 1000 ? v / 1000 + "s" : v}</text>`;
+  if (s.fault !== "none" && now - new Date(s.faultAt) < span) {
+    const fx = x(s.faultAt);
+    out += `<rect x="${fx}" y="0" width="${W - fx}" height="${H - 14}" fill="#ffa94012"/><line x1="${fx}" x2="${fx}" y1="0" y2="${H - 14}" stroke="var(--warn)" stroke-dasharray="3 3"/><text x="${fx + 4}" y="10" style="fill:var(--warn)">${faultNames[s.fault]}</text>`;
+  }
+  const pts = hist.filter(p => now - new Date(p.at) < span && p.p99 > 0);
+  if (pts.length > 1) out += `<polyline fill="none" stroke="${svg.closest(".predictive") ? "var(--pred)" : "var(--classic)"}" stroke-width="2" stroke-linejoin="round" points="${pts.map(p => `${x(p.at).toFixed(1)},${y(p.p99).toFixed(1)}`).join(" ")}"/>`;
+  out += `<text x="${pad}" y="${H - 2}">−60s</text><text x="${W - 22}" y="${H - 2}">now</text>`;
+  svg.innerHTML = out;
+}
+
+function niceTicks(max) {
+  const step = [50, 100, 250, 500, 1000, 2000, 5000].find(s => max / s <= 4) || 10000;
+  const out = [];
+  for (let v = 0; v <= max; v += step) out.push(v);
+  return out;
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state");
+    state = await r.json();
+    render(state);
+  } catch (e) { $("#banner").textContent = "Lost connection to the demo server."; }
+}
+poll();
+setInterval(poll, 500);
+</script>
+</body>
+</html>

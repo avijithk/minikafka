@@ -29,7 +29,12 @@ type harness struct {
 // newHarness starts a cluster, creates topic with the given number of partitions (replication 3), and waits until it is stable.
 func newHarness(t *testing.T, partitions int32, seed int64) *harness {
 	t.Helper()
-	c, err := cluster.Start(t.TempDir(), cluster.Options{Seed: seed})
+	return newHarnessWith(t, partitions, cluster.Options{Seed: seed})
+}
+
+func newHarnessWith(t *testing.T, partitions int32, opts cluster.Options) *harness {
+	t.Helper()
+	c, err := cluster.Start(t.TempDir(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +237,7 @@ func TestAllReplicasDieAndReturn(t *testing.T) {
 	}
 }
 
-// Sprint 1 check from the proposal: 100,000 messages written to a 3-broker cluster come back in order, and every replica has them.
+// 100,000 messages written to a 3-broker cluster come back in order, and every replica has them.
 func Test100kMessagesInOrder(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")

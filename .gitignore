@@ -2,3 +2,5 @@
 data/
 # Linux binaries and image context built by scripts/bench-docker.sh
 build/
+# macOS Finder files
+.DS_Store

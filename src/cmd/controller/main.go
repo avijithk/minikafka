@@ -22,13 +22,14 @@ func main() {
 	dir := flag.String("dir", "data/controller", "directory for the controller log")
 	brokers := flag.String("brokers", "", "every broker as id=host:port, comma separated")
 	session := flag.Duration("session", 6*time.Second, "broker session timeout")
+	predictive := flag.Bool("predictive", false, "move leadership off brokers that are alive but much slower or lossier than their peers")
 	flag.Parse()
 
 	addrs, err := parseBrokers(*brokers)
 	if err != nil {
 		log.Fatal(err)
 	}
-	c, err := controller.Open(controller.Config{Dir: *dir, Brokers: addrs, SessionTimeout: *session})
+	c, err := controller.Open(controller.Config{Dir: *dir, Brokers: addrs, SessionTimeout: *session, Detector: controller.DetectorConfig{Predictive: *predictive}})
 	if err != nil {
 		log.Fatal(err)
 	}

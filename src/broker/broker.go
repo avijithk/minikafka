@@ -30,6 +30,7 @@ type Config struct {
 	FetchMaxBytes     int32
 	NoSync            bool
 	Logf              func(format string, args ...any)
+	Sickness          *Sickness
 }
 
 func (c *Config) setDefaults() {
@@ -64,7 +65,9 @@ type Broker struct {
 	closed   bool
 	ready    bool
 
-	coord *coordinator
+	coord    *coordinator
+	health   health
+	degraded map[controller.BrokerID]bool
 }
 
 // New makes a broker.
@@ -163,7 +166,11 @@ func (b *Broker) openReplica(topic string, partition int32) (*replica, error) {
 	if r, ok := b.replicas[key]; ok {
 		return r, nil
 	}
-	l, err := storage.Open(filepath.Join(b.cfg.Dir, key), storage.Options{NoSync: b.cfg.NoSync})
+	l, err := storage.Open(filepath.Join(b.cfg.Dir, key), storage.Options{
+		NoSync:     b.cfg.NoSync,
+		BeforeSync: b.cfg.Sickness.beforeSync,
+		OnSync:     b.health.fsync.add,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -195,8 +202,9 @@ func (b *Broker) heartbeatLoop() {
 	for {
 		var reply controller.HeartbeatReply
 		err := b.cfg.Caller.Call(b.cfg.Controller, controller.ServiceName+".Heartbeat",
-			&controller.HeartbeatRequest{BrokerID: b.cfg.ID, Starting: starting}, &reply)
+			&controller.HeartbeatRequest{BrokerID: b.cfg.ID, Starting: starting, Health: b.health.report()}, &reply)
 		if err == nil && reply.Err == controller.OK {
+			b.setDegraded(reply.Resp.Degraded)
 			if starting {
 				starting = false
 				b.mu.Lock()
@@ -321,7 +329,11 @@ func (b *Broker) appendFetchedLocked(r *replica, leader controller.BrokerID, epo
 		return
 	}
 	if len(reply.Records) > 0 {
-		if err := r.log.AppendReplicated(reply.Records); err != nil {
+		start := time.Now()
+		b.cfg.Sickness.slowRequest()
+		err := r.log.AppendReplicated(reply.Records)
+		b.health.writes.add(time.Since(start))
+		if err != nil {
 			b.cfg.Logf("broker %d: append replicated %s-%d: %v", b.cfg.ID, r.topic, r.partition, err)
 			return
 		}
@@ -406,6 +418,8 @@ func (b *Broker) EpochEnd(req EpochEndRequest) EpochEndReply {
 
 // Produce appends records as the partition leader.
 func (b *Broker) Produce(req ProduceRequest) ProduceReply {
+	start := time.Now()
+	b.cfg.Sickness.slowRequest()
 	if len(req.Records) == 0 || (req.Acks != AcksLeader && req.Acks != AcksAll) {
 		return ProduceReply{Err: ErrInvalidRequest}
 	}
@@ -462,6 +476,7 @@ func (b *Broker) Produce(req ProduceRequest) ProduceReply {
 		r.recomputeHWLocked(b.cfg.ID)
 		r.signalLocked()
 		reply.BaseOffset = base
+		b.health.writes.add(time.Since(start))
 	}
 
 	if req.Acks == AcksLeader {
@@ -510,6 +525,7 @@ func (b *Broker) awaitCommitLocked(r *replica, epoch int32, last int64, timeout 
 
 // Fetch serves followers (records up to the log end) and consumers (records below the HW only).
 func (b *Broker) Fetch(req FetchRequest) FetchReply {
+	b.cfg.Sickness.slowRequest()
 	r := b.replicaFor(req.Topic, req.Partition)
 	if r == nil {
 		return FetchReply{Err: ErrUnknownPartition, Leader: controller.NoLeader}

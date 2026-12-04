@@ -59,7 +59,7 @@ func TestNoLeaderFromOutsideISR(t *testing.T) {
 	}
 }
 
-// Proposal test 8 at the controller level: every replica dies, then they come back one by one.
+// Test 8 scenario at the controller level: every replica dies, then they come back one by one.
 func TestAllReplicasDieAndReturn(t *testing.T) {
 	e := newEnv(t)
 	e.create("t", 1, 3)

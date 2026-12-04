@@ -61,12 +61,22 @@ type MetadataResponse struct {
 type HeartbeatRequest struct {
 	BrokerID BrokerID
 	Starting bool
+	Health   BrokerHealth
+}
+
+// BrokerHealth is what a broker reports about its own recent latency in each heartbeat (milliseconds, over the last few seconds).
+type BrokerHealth struct {
+	FsyncP50, FsyncP99 float64
+	FsyncCount         int
+	WriteP50, WriteP99 float64
+	WriteCount         int
 }
 
 // HeartbeatResponse gives the broker the current state of every partition it is a replica of.
 type HeartbeatResponse struct {
 	MetadataVersion int64
 	Partitions      []PartitionState
+	Degraded        []BrokerID
 }
 
 // AlterISRRequest is sent by a partition leader to shrink or grow its ISR.

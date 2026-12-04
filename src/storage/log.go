@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // LogFileName is the name of the data file inside a partition's directory.
@@ -23,6 +24,10 @@ var (
 // Options configures a Log.
 type Options struct {
 	NoSync bool
+	// BeforeSync, if set, runs before every write's fsync (used to inject a slow or stalling disk).
+	BeforeSync func()
+	// OnSync, if set, is told how long each write's fsync took, BeforeSync included.
+	OnSync func(time.Duration)
 }
 
 // epochStart records the first offset written in a leader epoch.
@@ -253,11 +258,9 @@ func (l *Log) writeLocked(recs []Record) error {
 		l.f.Truncate(l.size)
 		return fmt.Errorf("storage: write: %w", err)
 	}
-	if !l.opts.NoSync {
-		if err := l.f.Sync(); err != nil {
-			l.f.Truncate(l.size)
-			return fmt.Errorf("storage: fsync: %w", err)
-		}
+	if err := l.syncWriteLocked(); err != nil {
+		l.f.Truncate(l.size)
+		return fmt.Errorf("storage: fsync: %w", err)
 	}
 	for i := range recs {
 		l.index(recs[i], starts[i])
@@ -342,6 +345,22 @@ func (l *Log) TruncateTo(off int64) error {
 		l.epochs = l.epochs[:len(l.epochs)-1]
 	}
 	return nil
+}
+
+// syncWriteLocked makes a write durable (unless NoSync), running the sync hooks around it.
+func (l *Log) syncWriteLocked() error {
+	start := time.Now()
+	if l.opts.BeforeSync != nil {
+		l.opts.BeforeSync()
+	}
+	var err error
+	if !l.opts.NoSync {
+		err = l.f.Sync()
+	}
+	if l.opts.OnSync != nil {
+		l.opts.OnSync(time.Since(start))
+	}
+	return err
 }
 
 // Sync fsyncs the log.

@@ -39,6 +39,7 @@ type env struct {
 	t   *testing.T
 	dir string
 	clk *fakeClock
+	det DetectorConfig
 }
 
 func newEnv(t *testing.T) *env {
@@ -51,7 +52,7 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) open() {
 	e.t.Helper()
-	c, err := Open(Config{Dir: e.dir, Brokers: threeBrokers(), SessionTimeout: 6 * time.Second, Now: e.clk.Now})
+	c, err := Open(Config{Dir: e.dir, Brokers: threeBrokers(), SessionTimeout: 6 * time.Second, Now: e.clk.Now, Detector: e.det})
 	if err != nil {
 		e.t.Fatalf("Open: %v", err)
 	}

@@ -29,6 +29,7 @@ type Options struct {
 	LagTimeout        time.Duration
 	ProduceTimeout    time.Duration
 	NoSync            bool
+	Detector          controller.DetectorConfig
 }
 
 func (o *Options) setDefaults() {
@@ -60,6 +61,7 @@ type Cluster struct {
 	ctl     *controller.Controller
 	stopCtl context.CancelFunc
 	brokers map[controller.BrokerID]*broker.Broker
+	sick    map[controller.BrokerID]*broker.Sickness
 }
 
 // Start creates the controller and every broker, with all state under dir, and waits until every broker has registered with the controller.
@@ -71,10 +73,12 @@ func Start(dir string, opts Options) (*Cluster, error) {
 		opts:    opts,
 		addr:    make(map[controller.BrokerID]string),
 		brokers: make(map[controller.BrokerID]*broker.Broker),
+		sick:    make(map[controller.BrokerID]*broker.Sickness),
 	}
 	for i := 1; i <= opts.Brokers; i++ {
 		id := controller.BrokerID(i)
 		c.addr[id] = BrokerAddr(id)
+		c.sick[id] = broker.NewSickness(opts.Seed + int64(i))
 	}
 	if err := c.StartController(); err != nil {
 		return nil, err
@@ -119,6 +123,7 @@ func (c *Cluster) StartController() error {
 		Dir:            filepath.Join(c.dir, "controller"),
 		Brokers:        c.addr,
 		SessionTimeout: c.opts.SessionTimeout,
+		Detector:       c.opts.Detector,
 	})
 	if err != nil {
 		return err
@@ -169,6 +174,7 @@ func (c *Cluster) StartBroker(id controller.BrokerID) error {
 		FetchBackoff:      20 * time.Millisecond,
 		ProduceTimeout:    c.opts.ProduceTimeout,
 		NoSync:            c.opts.NoSync,
+		Sickness:          c.sick[id],
 	})
 	if err != nil {
 		return err
@@ -274,4 +280,20 @@ func WaitFor(timeout time.Duration, cond func() bool) bool {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return cond()
+}
+
+// Sickness returns the gray-failure controls for broker id: a slow disk or CPU that leaves it up and answering heartbeats. They survive restarts.
+func (c *Cluster) Sickness(id controller.BrokerID) *broker.Sickness { return c.sick[id] }
+
+// SetLossy drops a fraction rate of the requests and replies on every link to or from broker id (0 heals it). It replaces any other network faults set with Net.SetFaults.
+func (c *Cluster) SetLossy(id controller.BrokerID, rate float64) {
+	if rate <= 0 {
+		c.Net.SetFaults(transport.Faults{})
+		return
+	}
+	addr := c.addr[id]
+	c.Net.SetFaults(transport.Faults{
+		DropRequest: rate, DropReply: rate,
+		Only: func(from, to string) bool { return from == addr || to == addr },
+	})
 }

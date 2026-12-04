@@ -4,7 +4,7 @@
 
 ## Setup
 
-Multi-machine runs on the GHC cluster weren't possible, so containers stand in for separate machines:
+Containers stand in for separate machines:
 
 - The controller and every broker run in **their own container**, each limited to **1 CPU and 512 MB**, with their own filesystem and their own address on a private Docker network. They talk over real TCP.
 - The benchmark client runs in another container, limited to 2 CPUs.
